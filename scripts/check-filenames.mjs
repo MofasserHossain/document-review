@@ -2,6 +2,7 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const codeExtension = /\.(?:[cm]?[jt]sx?)$/;
+const skippedDirectories = new Set(['node_modules', 'test-results', 'playwright-report']);
 const kebabCaseFile = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)*$/;
 
 async function invalidFiles(directory) {
@@ -9,7 +10,9 @@ async function invalidFiles(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) {
-      invalid.push(...(await invalidFiles(path)));
+      if (!skippedDirectories.has(entry.name)) {
+        invalid.push(...(await invalidFiles(path)));
+      }
     } else if (entry.isFile() && codeExtension.test(entry.name)) {
       const stem = entry.name.replace(codeExtension, '');
       if (!kebabCaseFile.test(stem)) invalid.push(path);
@@ -22,7 +25,7 @@ const sourceRoots = process.argv.slice(2);
 const results = await Promise.all(
   (sourceRoots.length
     ? sourceRoots
-    : ['apps/web/src', 'apps/worker/src', 'packages/core/src', 'scripts']
+    : ['apps/web/src', 'apps/web/e2e', 'apps/worker/src', 'packages/core/src', 'scripts']
   ).map(invalidFiles),
 );
 const invalid = results.flat().sort();

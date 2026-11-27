@@ -4,12 +4,14 @@
   "scripts": {
     "build": "next build",
     "start": "next start",
-    "lint": "oxlint --type-aware --deny-warnings src",
-    "typings": "next typegen && tsc --noEmit",
+    "lint": "oxlint --type-aware --deny-warnings src e2e",
+    "typings": "next typegen && tsc --noEmit && tsc --noEmit -p e2e",
     "knip": "cd ../.. && knip --workspace apps/web",
     "format:check": "oxfmt --check .",
     "format:fix": "oxfmt .",
-    "dev": "next dev"
+    "dev": "next dev",
+    "e2e:test": "playwright test --config e2e/playwright.config.ts",
+    "e2e:live": "playwright test --config e2e/playwright.live.config.ts"
   },
   "dependencies": {
     "@review/core": "workspace:*",
@@ -22,6 +24,7 @@
     "tailwind-merge": "3.7.1"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.1",
     "@tailwindcss/postcss": "4.3.5",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",

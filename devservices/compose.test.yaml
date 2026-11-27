@@ -1,7 +1,7 @@
 services:
   mock-model:
     image: ${REVIEW_IMAGE:-local/document-review}
-    command: node scripts/mock-model.mjs
+    command: node apps/web/e2e/mock-model.mjs
     environment:
       MOCK_MODEL_DELAY_MS: ${MOCK_MODEL_DELAY_MS:-0}
     depends_on:

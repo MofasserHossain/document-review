@@ -28,14 +28,14 @@ Verify a clean Compose run and prepare delivery through the local Compose stack.
 ## Acceptance criteria
 
 - [x] Seed only version 1 of each fixture during startup. A second startup preserves existing versions and reviews.
-- [ ] Pass build, lint, automated tests and the Compose walkthrough. Verify all four fixture PDFs using the live provider.
+- [x] Pass build, lint, automated tests and the Compose walkthrough. Verify all four fixture PDFs using the live provider.
 - [x] Document startup, first clicks, key setup, monorepo and schema, recovery, design choices, scope cuts and scaling.
 - [ ] Prepare the accessible repository and public session-log Gist. Check links in a private browser window before submission.
 
 ## Verification
 
-- [ ] Run the stack from a clean Compose environment and repeat startup. Exercise the invoice, lease, and market report.
-- [ ] Check that the market report reports the absent income as a gap, the lease supports multiline evidence, and invoice v2 shows three carried reviews and two pending.
+- [x] Run the stack from a clean Compose environment and repeat startup. Exercise the invoice, lease, and market report.
+- [x] Check that the market report reports the absent income as a gap, the lease supports multiline evidence, and invoice v2 shows three carried reviews and two pending.
 
 ## Scope
 
@@ -46,3 +46,20 @@ Local application and evaluator delivery as defined in the PRD.
 The default Compose startup applied the schema and seeded v1 of the invoice, lease, and market report. Setup was rerun while retaining existing versions and reviews. The README documents local startup, controls, design, and the verification commands. The live four-fixture pass and submission links remain outstanding.
 
 `pnpm verify` passed, and the Compose API and Chrome walkthroughs passed with the deterministic invoice model.
+
+Clean run on 2026-11-27, after the authorized reset (details in [upload-review-states issue 04](../../upload-review-states/issues/04-verify-clean-database.md)):
+
+- `docker compose up --build -d` on empty volumes migrated, then seeded v1 of the three samples.
+- Live results with Groq `openai/gpt-oss-20b`:
+  - Invoice: 5 of 5 verified.
+  - Lease: 5 of 5 verified, four of them with multi-line quotes.
+  - Market report: 5 verified, with median household income reported as a gap.
+  - Invoice v2, uploaded by `pnpm test:smoke`: 5 verified, with 3 carried reviews and 2 pending.
+- `docker compose restart` mid-extraction recovered through the lease in 33 seconds.
+- `FLUSHALL` with a restart left every document, value and review unchanged.
+
+The remaining item is the user's submission step:
+
+- Give reviewers access to the private GitHub repository, or make it public, after merging `e2e-workspace` into `main` if wanted.
+- Publish the session-log Gist.
+- Check both links in a private window.
