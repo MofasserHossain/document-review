@@ -4,31 +4,36 @@ import { uploadIntentBody, uploadListQuery } from '@/lib/schemas';
 import { createIntent } from '@/lib/uploads';
 import { db } from '@review/core/db';
 
-// Uploads still in progress or failed and not yet dismissed. Completed uploads appear as versions.
+// The upload area tracks the transfer and its extraction, plus undismissed transfer failures.
 export function GET(request: Request) {
   return respond(async () => {
     const { documentId } = parseInput(uploadListQuery, readQuery(request));
     const uploads = await db.uploadDocument.findMany({
       where: {
         targetId: documentId ?? null,
-        status: { in: ['UPLOADING', 'FAILED'] },
+        OR: [
+          { status: { in: ['UPLOADING', 'FAILED'] } },
+          { status: 'COMPLETED', version: { status: { in: ['QUEUED', 'EXTRACTING'] } } },
+        ],
         dismissedAt: null,
       },
       orderBy: { createdAt: 'desc' },
-      take: 20,
       select: {
         id: true,
         targetId: true,
-        type: true,
         filename: true,
-        size: true,
         status: true,
         failure: true,
-        createdAt: true,
-        expiresAt: true,
+        version: { select: { status: true, documentId: true } },
       },
     });
-    return uploads.map(publicStatus);
+    return uploads.map(({ targetId, version, ...upload }) =>
+      publicStatus({
+        ...upload,
+        documentId: version?.documentId ?? targetId,
+        status: version?.status ?? upload.status,
+      }),
+    );
   });
 }
 

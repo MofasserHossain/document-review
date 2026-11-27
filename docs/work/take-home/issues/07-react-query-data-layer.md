@@ -1,0 +1,205 @@
+---
+{
+  "schema_version": 1,
+  "id": "07-react-query-data-layer",
+  "status": "review",
+  "execution": "afk",
+  "review": "human",
+  "blocked_by": []
+}
+---
+# Fetch through TanStack Query, with pages as server components
+
+## Context
+
+On 2026-11-27 the user asked to move the web app's API calls to TanStack Query (React Query), so that page and component code is cleaner. The change applies to every page in `apps/web`: `/` and `/review/[id]`.
+
+Both pages are client components today, and each fetches its own data:
+
+- A `useEffect` polls with `setTimeout`, a `cancelled` flag and a `refreshKey` counter.
+- On the review page, every write goes through one `mutate(url, data)` function with a page-wide `saving` flag.
+
+The review detail retains the two-second extraction polling from the README. The final upload decisions below change home-page polling.
+
+## Requirements covered
+
+The user's request of 2026-11-27. The [R5](../spec.md#requirements) behavior stays the same: the document list, the review screen, polling of active extractions and retry.
+
+## Decisions
+
+Settled while grilling on 2026-11-27:
+
+- **Scope: queries and a component split.** Fetching, polling and writes move into query and mutation hooks, and page sections become components that own their own data.
+  - Why: today the pages mix fetching, timers, request state and markup. The review page alone is 285 lines.
+- **Pages are Server Components.** No `page.tsx` has `'use client'`.
+  - A page renders its static parts itself: headings, description, links and the tab title.
+  - It places client components, or further server components, for the interactive and live parts.
+  - Why: this is current Next.js App Router practice. `'use client'` stays at the leaves, and static markup ships no JavaScript.
+  - Consequence: a server page can't pass callbacks to client components. Behavior such as what happens after an upload is accepted must live in client code.
+- **React Query runs only in client components**, and queries fetch in the browser.
+- **The server reads only the review page's title.**
+  - The home page reads no data, so it stays a static page.
+  - The review page reads the document's title from Postgres on the server. The heading and the browser tab show it on first paint, and an unknown or malformed ID renders a 404 page.
+  - Fields, statuses and uploads still load and poll in the browser.
+  - Why: a document's title is set once, when the document is created, so a title rendered on the server never goes stale. A full prefetch would have to move the route handlers' Prisma queries into shared server functions, and convert dates to match the API's JSON.
+- **Load errors behave the same on both pages.**
+  - The last loaded data stays on screen with the error.
+  - Network and 5xx failures retry every 3 seconds, and a 4xx such as a missing document is not retried.
+  - Review detail polls every two seconds during extraction. The upload list polls every four seconds while it tracks a transfer or extraction.
+  - A query refetches once when the tab regains focus.
+  - Why: today the home page recovers by itself after a database outage, but the review page stops until the reviewer reloads. Retrying a missing document can't succeed.
+- **Writes refetch instead of updating optimistically.**
+  - After an approve, correction, retry, dismissal or accepted upload, the affected queries are marked stale and refetched.
+  - The button stays disabled until the fresh data arrives.
+  - Why: the server computes progress and carry-over with the rules in `@review/core`, and copying those rules into the browser could let them drift.
+
+- **The selected version lives in the URL**, as `/review/<id>?version=<versionId>`.
+  - Without the parameter, the page shows the current version.
+  - An accepted revision clears the parameter, so the new current version shows.
+  - Why: several client components need the selection. The URL shares it without a context, React Query keeps one cached request per version, and a reload or a copied link keeps the version.
+- **An uploads context provider shares the upload state.**
+  - The provider runs the existing upload steps from `useUploads`.
+  - Why: the header's upload button and the upload cards below it need the same browser-only state, and a server page can't pass them callbacks. A context needs no new dependency.
+  - Amended by the user on 2026-11-27: the provider sits once in the root layout instead of wrapping each page.
+    - It reads the review page's document with `useParams()`.
+    - Each upload keeps the document it was started for. The cards show only the current page's uploads, and an upload keeps going if the reviewer moves to another page.
+- **After an upload, the page stays where it is.** Decided by the user on 2026-11-27, replacing "a new document opens its review page".
+  - On the document list, the upload stays in a section above the table until extraction settles. Active cards show only the filename and a spinner. The section is hidden after a successful empty response. The initial request shows a loading state. A failed request shows a retry action and retains the last loaded cards. Transfer failures retain their reason and dismissal action.
+  - The upload list API tracks accepted uploads through queued and extracting states and returns only ID, filename, status, failure and document ID. The document table refreshes when a tracked extraction settles and shows the extracted or failed document. It also loads on mount and focus.
+  - On a review page, an accepted revision of that document clears the version parameter, so the new current version shows.
+- **Global not-found and error pages.** Requested by the user on 2026-11-27.
+  - `app/not-found.tsx` serves any unknown address.
+  - `app/error.tsx` catches a render error on any page. Its Try again clears the cached API data and retries the route.
+  - `app/global-error.tsx` catches a failure in the root layout, which now runs the query and upload providers.
+  - The review page keeps its own "Document not found" for a missing document.
+
+- **Each field card owns its actions.**
+  - A `FieldCard` client component sends its own approve or correction request and disables only its own buttons while saving.
+  - A failed save shows inside that card.
+  - Several correction forms can be open at once.
+  - Load errors still show in one banner at the top of the page.
+  - Why: a card that owns its request needs no shared review context under a server page. The reviewer can keep working on other fields while one saves, and an error appears beside the value it concerns.
+- **Code is organized by kind, in top-level folders.** The user amended the first proposal, which put everything under `lib/queries`.
+  - `src/queries/` holds the query code for each API resource.
+  - `src/context/` holds context providers.
+  - `src/hooks/` holds hooks.
+  - Components stay in the flat `src/components/`. Plain helpers stay in `src/lib/`.
+  - The React Query hooks sit in `src/queries/<resource>.ts`, with that resource's keys, response types, queries and mutations. The files are `documents.ts`, `upload-intents.ts` and `reviews.ts`.
+  - `src/hooks/` holds the hooks that don't call the API through React Query: `use-uploads.ts` and `use-selected-version.ts`.
+  - `src/context/` holds `query-provider.tsx` and `uploads-context.tsx`.
+  - Why: a write stays next to the queries it refreshes.
+- **Tests: unit rules and browser checks.**
+  - Unit tests cover the polling and retry rules as pure functions.
+  - New `@browser` checks, with failures simulated through `page.route`:
+    - an unknown document shows a 404 page;
+    - `?version=` survives a reload;
+    - polling stops once extraction finishes;
+    - a failed approve shows its error in its card;
+    - the review page recovers on its own after a failed load.
+  - The existing walkthrough must still pass.
+  - Why: the logic that can break quietly is in the polling and retry rules, which are pure functions. The hooks themselves are exercised in a real browser, without adding a second test runner next to `node --test`.
+
+Proposed with the design and confirmed by the user on 2026-11-27, together with the design as a whole:
+
+- Response types stay hand-written in each `src/queries/<resource>.ts`, with no runtime check of API responses.
+- `@tanstack/react-query-devtools` renders in development only.
+- Polling pauses while the tab is hidden, which is TanStack Query's default. The refetch on focus catches up when the reviewer returns.
+- When an upload running in another window finishes, the document list refetches, so the new document appears without a reload.
+- Work happens on the `react-query-data-layer` branch.
+
+## Expected behavior
+
+Both pages are Server Components.
+
+- The home page renders its heading and description on the server.
+- The review page renders the document's title, as the heading and the tab title, on the server. It shows a 404 page for an unknown document.
+
+Everything live is a client component that reads through the hooks in `src/queries/`: the document list, upload cards, statuses, fields, version picker and PDF. Polling, retries and refreshes after a write follow the decisions above. No page or component manages timers or refresh counters.
+
+## Acceptance criteria
+
+- [x] `src/app/page.tsx` and `src/app/review/[id]/page.tsx` have no `'use client'`.
+  - The build still prerenders `/` as static.
+  - The server HTML for `/review/<id>` has the document's title in the heading and in `<title>`.
+- [x] An unknown or malformed ID at `/review/<id>` renders a 404 page with a link to the document list. Any other unknown address renders the global 404 page.
+- [x] A render error on any page shows the error page. Try again recovers once the cause is gone.
+- [x] No component uses `useEffect`, `setTimeout` or a refresh counter to load or poll data. Reads go through the query hooks in `src/queries/`, and writes go through its mutation hooks.
+- [x] Polling:
+  - Review detail polls every 2 s while a shown version is queued or extracting. The upload list polls every 4 s while it has active items. The document table has no successful-load polling.
+  - Polling stops once that work finishes.
+  - A hidden tab pauses polling, and focusing the tab refetches once.
+- [x] Load failures:
+  - The last loaded data stays on screen with the error.
+  - Network and 5xx failures retry every 3 s on both pages until a load succeeds.
+  - A 4xx is shown and not retried.
+- [x] Writes:
+  - After an approve, correction, retry, dismissal or accepted revision, affected queries refetch. An accepted new upload refreshes the upload list, and its completed extraction refreshes the table.
+  - The button that started the write stays disabled until the fresh data arrives.
+  - Nothing updates optimistically.
+- [x] Each field card sends its own review request, disables only its own buttons while saving, and shows a failed save inside the card. Several correction forms can be open at once.
+- [x] Versions:
+  - The selected version is in the URL as `?version=<versionId>`, and it survives a reload.
+  - After an accepted revision, the parameter is cleared and the new current version shows.
+- [x] Uploads:
+  - The uploads provider sits in the root layout and shares the upload state between the upload button and the upload cards.
+  - After a new upload, the page stays on the list. A filename and spinner appear above the table through extraction. The new row appears only after extraction settles and the emptied upload section disappears. Initial loading and fetch failures have their own states, with cached cards kept visible after a failed refresh.
+  - An upload tracked from another window appears in the table after extraction without a reload.
+- [x] Layout:
+  - Query hooks are in `src/queries/`, the other hooks are in `src/hooks/`, and the providers are in `src/context/`.
+  - `request()` and `RequestError` are in `src/lib/http.ts`, and the polling and retry rules are in `src/lib/polling.ts`.
+  - `src/lib/review-client.ts` is gone.
+- [x] Tests:
+  - The unit tests for the polling and retry rules pass.
+  - The new `@browser` checks pass:
+    - the document and global 404 pages;
+    - the error page;
+    - `?version=` after a reload;
+    - polling that stops once extraction finishes, and pauses in a hidden tab;
+    - a failed approve's error in its card;
+    - recovery after a failed load;
+    - an upload finished in another window.
+  - The existing walkthrough still passes, with the upload assertions exercising the revised flow.
+- [x] The README's Decisions table describes the client data approach and the updated polling rules. Its test count and the `review-ui.spec.ts` row are current.
+
+## Verification
+
+- Unit: `pnpm --filter @review/web test`.
+- Build: `pnpm --filter @review/web build` lists `/` as static and `/review/[id]` as dynamic.
+- End to end, focused: `PLAYWRIGHT_CHROMIUM_EXECUTABLE=<Chrome> pnpm --filter @review/web e2e:test --grep @browser`.
+- Final: `pnpm verify` and `pnpm test:e2e`.
+
+## Scope
+
+In scope:
+
+- The `apps/web` pages and components.
+- The new `src/queries/`, `src/context/` and `src/hooks/` folders, and the `src/lib` helpers.
+- The upload list response and an opt-in document table view that filters active new uploads.
+- The e2e suite and the README.
+
+Out of scope:
+
+- Changes to other API responses, the worker and `packages/core`.
+- Server prefetching and optimistic updates.
+
+## Evidence
+
+Continuation source: local Claude session `9b3e8d9b-b9fd-4d61-bfe4-4ae524325559`. Claude's 34-test run preceded the final upload-area decisions. Verification below covers the working tree on `react-query-data-layer`, based on `7d871c8`.
+
+| Criterion | Check | Observed |
+|---|---|---|
+| Server pages and metadata | Production build and review title test | `/` is static, `/review/[id]` is dynamic, and the server response contains the review title in the heading and tab. |
+| 404 and route error | Browser tests with an unknown URL, invalid IDs and an injected render failure | Both 404 screens and the retry action passed. |
+| Review writes | Browser card isolation and walkthrough | The failing save stayed in its card, two correction forms could open, and a successful save stayed pending through refetch. The walkthrough covered approval, correction and dismissal. |
+| Versions and recovery | Browser version, review recovery and walkthrough checks | The selected version survived a reload, the page recovered after a failed load, and the revision kept its carry-over and history. |
+| Queries and layout | Source review, lint, typings, Knip and build | Client API reads use the query hooks. Pages are Server Components. Shared helpers and providers are in the agreed folders. |
+| Polling and retries | Web unit tests and Chromium | 16 web unit tests pass. The upload area polls every 4 s while active, the document table skips interval polling after a successful load, and review detail polls every 2 s while extracting. The unit tests cover 3 s recovery and 4xx handling. |
+| Upload flow | Cross-window polling check and signed-upload walkthrough | The tests verify the spinner, absence of an active upload from the table, reload during extraction, table refresh when finished, emptied upload section and no redirect. |
+| Docs | README Decisions and Verification | Both reflect the upload area, updated intervals and 34-test count. |
+
+The host `pnpm verify` passed through tests, then Turbopack failed when binding a local port. `pnpm verify` passed in the isolated Linux Docker image (32 unit tests across the workspace), and `pnpm --filter @review/web exec next build --webpack` passed on the host. The focused upload browser run passed both tests. The root-layout error boundary is checked by source inspection and build; the browser test exercises the route error boundary and recovery.
+
+
+The full `pnpm test:e2e` rerun passed **34/34** in isolated Docker Compose with local Chrome. The earlier run missed a poll while another Chrome run was active. The polling regression now sets the test tab's visibility explicitly, and a separate focused run passed with that setup. Source review covered the issue criteria and repository conventions, and `git diff --check` passed. Human review is pending.
+
+The upload-list state follow-up shows an initial loading status, keeps cached filenames visible when a refresh fails, and offers manual retry while recoverable errors continue to retry automatically. A successful empty response removes the upload section. The regression reproduced the missing loading status on the previous code and passed after the change. All 10 `@browser` checks passed on the follow-up image, as did `pnpm verify` in Docker.

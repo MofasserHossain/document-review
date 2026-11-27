@@ -82,6 +82,7 @@ export const documentParams = z.object({ id: documentId });
 export const fieldParams = z.object({ id: uuid('field') });
 export const uploadParams = z.object({ id: uuid('upload') });
 export const versionQuery = z.object({ version: uuid('version').optional() });
+export const documentListQuery = z.object({ view: z.literal('review').optional() });
 export const uploadListQuery = z.object({ documentId: documentId.optional() });
 
 export const documentTypeSchema = z.enum(['invoice', 'lease', 'market_report'], {

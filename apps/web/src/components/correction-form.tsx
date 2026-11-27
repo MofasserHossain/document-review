@@ -5,9 +5,10 @@ import { useId, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 
 import { Button } from '@/components/ui/button';
-import { inputClass } from '@/lib/review-client';
 import { correctionFormSchema } from '@/lib/schemas';
 import type { FieldType } from '@review/core/evidence';
+
+const inputClass = 'min-w-0 rounded-md border bg-white px-3 py-2 text-sm';
 
 const hints: Record<FieldType, string> = {
   string: 'Text as it appears in the document.',

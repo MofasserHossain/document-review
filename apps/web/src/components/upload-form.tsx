@@ -7,22 +7,17 @@ import { Controller, useForm, useWatch } from 'react-hook-form';
 
 import { Button } from '@/components/ui/button';
 import { SelectField } from '@/components/ui/select';
-import { uploadFormSchema, type DocumentType } from '@/lib/schemas';
+import { useUploadsContext } from '@/context/uploads-context';
+import { uploadFormSchema } from '@/lib/schemas';
 import { maxPdfPages } from '@review/core/pdf-limits';
 
 const errorClass = 'text-sm text-red-700';
 
-// Chooses the PDF and hands it off. Transfer and verification progress appear on the page.
-// A revision keeps its document's type, so its form hides the type and the API ignores it.
-export function UploadForm({
-  documentId,
-  disabled,
-  onStart,
-}: {
-  documentId?: string;
-  disabled?: boolean;
-  onStart: (file: File, type: DocumentType) => void;
-}) {
+// Chooses the PDF and starts the page's upload. Transfer and verification progress appear on the
+// upload cards. A revision keeps its document's type, so its form hides the type and the API
+// ignores it.
+export function UploadForm({ disabled }: { disabled?: boolean }) {
+  const { documentId, start } = useUploadsContext();
   const typeId = useId();
   const typeErrorId = useId();
   const fileErrorId = useId();
@@ -63,7 +58,7 @@ export function UploadForm({
             className="space-y-4"
             onSubmit={(event) =>
               void handleSubmit((upload) => {
-                onStart(upload.file, upload.type);
+                void start(upload.file, upload.type);
                 setOpen(false);
                 reset();
               })(event)
