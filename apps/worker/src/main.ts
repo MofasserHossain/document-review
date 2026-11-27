@@ -22,6 +22,14 @@ import {
 import { buildExtractionPrompt } from './extraction/prompt.ts';
 import { extractionDefinitionsSchema, extractionRequestSchema } from './extraction/schema.ts';
 
+const apiKey = process.env.OPENAI_API_KEY ?? '';
+if (!apiKey) {
+  console.error(
+    'OpenAI configuration is missing. Set OPENAI_API_KEY in .env, then run docker compose up -d web worker.',
+  );
+  process.exit(0);
+}
+
 const redis = new URL(process.env.REDIS_URL ?? 'redis://localhost:6379');
 const connection = { host: redis.hostname, port: Number(redis.port || 6379) };
 const queue = new Queue<{ versionId: string }>('extraction', {
@@ -166,10 +174,6 @@ async function extract(versionId: string) {
       where: { id: attemptId },
       data: { prompt: { version: prompt.version, messages: [...prompt.messages] } },
     });
-    const apiKey = process.env.OPENAI_API_KEY;
-    if (!apiKey) {
-      throw new Error('Configure OPENAI_API_KEY in the worker, then retry extraction.');
-    }
     const fields = await extractWithModel({
       apiKey,
       baseURL: process.env.OPENAI_API_URL,

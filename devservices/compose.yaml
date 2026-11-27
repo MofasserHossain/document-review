@@ -61,6 +61,9 @@ services:
         condition: service_healthy
   web:
     <<: *app
+    environment:
+      <<: *app-env
+      EXTRACTION_CONFIGURED: ${OPENAI_API_KEY:+1}
     command: pnpm --filter @review/web start -H 0.0.0.0
     ports:
       - "127.0.0.1:${REVIEW_WEB_PORT:-3000}:3000"

@@ -1,8 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 
-import { api, baseURL, json, settled, upload } from '../helpers/api';
+import { api, baseURL, json, settled, upload, waitForWeb } from '../helpers/api';
 import { sampleBytes, samplePath } from '../helpers/fixtures';
-import { mockMode } from '../helpers/stack';
+import { docker, mockMode, sql } from '../helpers/stack';
 import { expect, test } from '../helpers/test';
 
 test.afterEach(() => {
@@ -108,6 +108,39 @@ test(
     await page.unroute(detail);
     await page.getByRole('button', { name: 'Try again' }).click();
     await expect(page.getByRole('article')).toHaveCount(5);
+  },
+);
+
+test(
+  'missing OpenAI configuration blocks uploads before transfer',
+  { tag: '@browser' },
+  async ({ page }) => {
+    process.env.E2E_EXTRACTION_CONFIGURED = '0';
+    try {
+      docker('up', '-d', '--no-deps', 'web');
+      await waitForWeb();
+      const before = sql('SELECT count(*) FROM "UploadDocument"');
+      await page.goto(baseURL());
+      await expect(page.getByRole('button', { name: 'Upload PDF' })).toBeDisabled();
+      await expect(pageAlerts(page)).toContainText('Set OPENAI_API_KEY');
+      await page.goto(reviewURL('doc-invoice-001'));
+      await expect(page.getByRole('button', { name: 'Upload revision' })).toBeDisabled();
+      await expect(pageAlerts(page)).toContainText('docker compose up -d web worker');
+
+      const rejected = await api<{ error: string }>(
+        '/api/upload-intents',
+        json({ type: 'invoice', filename: 'blocked.pdf' }),
+        503,
+      );
+      expect(rejected.error).toContain('Set OPENAI_API_KEY');
+      await upload(sampleBytes('invoice-001.pdf'), { status: 503 });
+      await api('/documents/doc-invoice-001/retry', json({}), 503);
+      expect(sql('SELECT count(*) FROM "UploadDocument"')).toBe(before);
+    } finally {
+      delete process.env.E2E_EXTRACTION_CONFIGURED;
+      docker('up', '-d', '--no-deps', 'web');
+      await waitForWeb();
+    }
   },
 );
 
@@ -371,8 +404,21 @@ test(
   async ({ page }) => {
     // A short model delay keeps the queued and extracting states visible.
     mockMode('brief');
+    const reviewRequests: string[] = [];
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith('/review/') || pathname.startsWith('/api/documents/')) {
+        reviewRequests.push(pathname);
+      }
+    });
     await page.goto(baseURL());
-    await page.getByRole('table', { name: 'Uploaded documents' }).waitFor();
+    const table = page.getByRole('table', { name: 'Uploaded documents' });
+    await expect(
+      table.getByRole('cell', { name: 'In review · 5 pending', exact: true }).first(),
+    ).toBeVisible();
+    await table.getByRole('link', { name: /Meridian Office Supplies/ }).hover();
+    await page.waitForLoadState('networkidle');
+    expect(reviewRequests).toEqual([]);
 
     await page.getByRole('button', { name: 'Upload PDF' }).click();
     const rejected = page.getByRole('dialog', { name: 'Upload PDF' });
@@ -406,18 +452,35 @@ test(
       buffer: sampleBytes('invoice-001.pdf'),
     });
     await dialog.getByText(filename, { exact: true }).waitFor();
+    let failedUploadRefresh = false;
+    await page.route('**/api/upload-intents', async (route) => {
+      if (failedUploadRefresh || route.request().method() !== 'GET') {
+        await route.continue();
+        return;
+      }
+      failedUploadRefresh = true;
+      await route.fulfill({
+        status: 503,
+        json: { error: 'Upload status temporarily unavailable.' },
+      });
+    });
     await dialog.getByRole('button', { name: 'Upload PDF' }).click();
     const activeCard = page
       .getByRole('list', { name: 'Uploads' })
       .getByRole('listitem')
       .filter({ hasText: filename });
     const link = page.getByRole('link', { name: filename, exact: true });
+    await expect(pageAlerts(page)).toContainText('Upload status temporarily unavailable.');
     await expect(activeCard.getByRole('status', { name: 'Processing' })).toBeVisible();
     await expect(link).toHaveCount(0);
     await expect(link).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('list', { name: 'Uploads' })).toHaveCount(0);
     await expect(page).toHaveURL(new URL('/', baseURL()).href);
-    await link.click();
+    await table
+      .getByRole('row')
+      .filter({ has: link })
+      .getByRole('cell', { name: 'Extracted' })
+      .click({ force: true });
     await page.waitForURL('**/review/*');
     await page.getByText('In review · 5 pending', { exact: true }).waitFor();
     await page.getByTitle('Source PDF version 1').waitFor();

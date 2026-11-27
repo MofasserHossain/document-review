@@ -5,7 +5,7 @@ import { pollWhile, uploadFinished, uploadsInProgress } from '@/lib/polling';
 import { documentKeys } from '@/queries/documents';
 
 // GET /api/upload-intents: active uploads and extractions, plus undismissed transfer failures.
-type UploadIntent = {
+export type UploadIntent = {
   id: string;
   filename: string;
   status: string;
@@ -16,6 +16,13 @@ type UploadIntent = {
 export const uploadIntentKeys = {
   list: (documentId: string | undefined) => ['upload-intents', documentId ?? 'new'] as const,
 };
+
+export function useExtractionConfig() {
+  return useQuery({
+    queryKey: ['extraction-config'],
+    queryFn: () => request<{ error: string | null }>('/api/extraction-config'),
+  });
+}
 
 // Refetch documents when an observed upload leaves the active list after extraction.
 export function useUploadIntents(documentId?: string) {

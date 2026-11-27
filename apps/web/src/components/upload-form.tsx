@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { SelectField } from '@/components/ui/select';
 import { useUploadsContext } from '@/context/uploads-context';
 import { uploadFormSchema } from '@/lib/schemas';
+import { useExtractionConfig } from '@/queries/upload-intents';
 import { maxPdfPages } from '@review/core/pdf-limits';
 
 const errorClass = 'text-sm text-red-700';
@@ -18,6 +19,12 @@ const errorClass = 'text-sm text-red-700';
 // ignores it.
 export function UploadForm({ disabled }: { disabled?: boolean }) {
   const { documentId, start } = useUploadsContext();
+  const config = useExtractionConfig();
+  const configId = useId();
+  const configError = config.error
+    ? 'Could not check OpenAI configuration. Reload the page to try again.'
+    : config.data?.error;
+  const uploadDisabled = disabled || !config.data || Boolean(configError);
   const typeId = useId();
   const typeErrorId = useId();
   const fileErrorId = useId();
@@ -31,6 +38,24 @@ export function UploadForm({ disabled }: { disabled?: boolean }) {
   const file = useWatch({ control, name: 'file' });
 
   const title = documentId ? 'Upload revision' : 'Upload PDF';
+  if (config.isPending || configError) {
+    return (
+      <div className="space-y-2">
+        <Button disabled aria-describedby={configId}>
+          {title}
+        </Button>
+        {configError ? (
+          <p id={configId} role="alert" className={errorClass}>
+            {configError}
+          </p>
+        ) : (
+          <output id={configId} className="block text-sm text-muted-foreground">
+            Checking OpenAI configuration…
+          </output>
+        )}
+      </div>
+    );
+  }
   return (
     <Dialog.Root
       open={open}
@@ -40,7 +65,7 @@ export function UploadForm({ disabled }: { disabled?: boolean }) {
       }}
     >
       <Dialog.Trigger asChild>
-        <Button variant={documentId ? 'outline' : 'default'} disabled={disabled}>
+        <Button variant={documentId ? 'outline' : 'default'} disabled={uploadDisabled}>
           {title}
         </Button>
       </Dialog.Trigger>
@@ -58,6 +83,9 @@ export function UploadForm({ disabled }: { disabled?: boolean }) {
             className="space-y-4"
             onSubmit={(event) =>
               void handleSubmit((upload) => {
+                if (uploadDisabled) {
+                  return;
+                }
                 void start(upload.file, upload.type);
                 setOpen(false);
                 reset();
@@ -131,7 +159,7 @@ export function UploadForm({ disabled }: { disabled?: boolean }) {
                   Cancel
                 </Button>
               </Dialog.Close>
-              <Button disabled={disabled}>{title}</Button>
+              <Button disabled={uploadDisabled}>{title}</Button>
             </div>
           </form>
         </Dialog.Content>

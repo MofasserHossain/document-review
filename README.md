@@ -10,7 +10,7 @@ A local PDF extraction and review app for invoices, leases and market reports. A
 4. Open the invoice. Its five fields sit beside the PDF, each with its source quote. Approve or correct all five.
 5. Use **Upload revision** to upload `fixtures/documents/invoice-001.v2.pdf`. Three reviews carry over. The due date and total return to pending, with their version 1 values and reviews shown beside them.
 
-Without a key, extraction fails with a retryable message. Uploads over 10 MiB are rejected. The worker sends all pages of a text-layer PDF in one request, up to 50 pages, 1 MiB of text and 15 seconds of parsing. A PDF beyond these limits, or with no readable text, fails with a specific message.
+Without a key, the app blocks new uploads and extraction retries and shows setup instructions. Queued extraction waits for the worker. After setting the key in `.env`, run `docker compose up -d web worker` and reload the page. Uploads over 10 MiB are rejected. The worker sends all pages of a text-layer PDF in one request, up to 50 pages, 1 MiB of text and 15 seconds of parsing. A PDF beyond these limits, or with no readable text, fails with a specific message.
 
 To reset local data, run `docker compose down -v`. It deletes the `take-home-assignment_postgres` and `take-home-assignment_bucket` volumes: every document, version, review, extraction attempt, upload record and stored PDF. The next `docker compose up` migrates an empty database and seeds the three samples again. Migrations are additive, so an existing database upgrades in place without a reset.
 
@@ -90,7 +90,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
 - `pnpm verify` runs lint, typings, Knip, formatting, unit tests and the build as separate checks. Lint and typings also cover the end-to-end suite.
 - `pnpm test:e2e` runs the Playwright suite in `apps/web/e2e` through Turbo, and needs no provider key.
   - Global setup builds a uniquely named Compose project on free local ports, with real Postgres, Redis and S3-compatible storage and a deterministic model, then waits for the seeded samples. Global teardown removes the project, its volumes and its image.
-  - The 35 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
+  - The 36 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
 
   | File | Covers |
   |---|---|
@@ -100,7 +100,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
   | `revisions.spec.ts` | v2 carry-over, carry-over after a failed revision, a corrected gap returning to pending, two simultaneous revisions, 409 during extraction, read-only history |
   | `recovery.spec.ts` | A worker kill with a Redis flush and full restart, `docker compose restart` mid-extraction, duplicate jobs, a worker stop, a Redis outage, a Postgres outage and a bucket restart |
   | `validation.spec.ts` | Malformed IDs, queries and bodies, and corrections checked and stored by field type |
-  | `review-ui.spec.ts` | The server-rendered review title. Chromium checks tagged `@browser`: a walkthrough of form validation, upload cards, review, revision, history and gaps; the 404 and error pages; polling that stops when idle and pauses in a hidden tab; loading and recovery for the upload list; recovery after a failed review load; `?version=` across a reload; field cards that save on their own; and an upload from another window that stays above the table until extraction finishes |
+  | `review-ui.spec.ts` | The server-rendered review title. Chromium checks tagged `@browser`: a walkthrough of form validation, upload cards, review, revision, history and gaps; the 404 and error pages; polling that stops when idle and pauses in a hidden tab; missing OpenAI configuration; loading and recovery for the upload list; recovery after a failed review load; `?version=` across a reload; field cards that save on their own; and an upload from another window that stays above the table until extraction finishes |
 
 - `pnpm test:integration` runs the same suite without the `@browser` walkthrough.
   - To run one area, use `pnpm --filter @review/web e2e:test --grep recovery`.

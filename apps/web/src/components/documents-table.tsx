@@ -56,11 +56,12 @@ export function DocumentsTable() {
               {documents.map((doc) => {
                 const version = doc.versions[0];
                 return (
-                  <tr key={doc.id} className="hover:bg-muted/40">
+                  <tr key={doc.id} className="relative focus-within:bg-muted/40 hover:bg-muted/40">
                     <td className="px-4 py-3">
                       <Link
                         href={`/review/${doc.id}`}
-                        className="font-medium wrap-break-word underline-offset-4 hover:underline focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
+                        prefetch={false}
+                        className="font-medium wrap-break-word underline-offset-4 after:absolute after:inset-0 after:content-[''] hover:underline focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
                       >
                         {doc.title}
                       </Link>

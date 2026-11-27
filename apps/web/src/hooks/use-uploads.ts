@@ -52,7 +52,10 @@ function transfer(url: string, file: File) {
 export function useUploads({
   onAccepted,
 }: {
-  onAccepted: (upload: AcceptedUpload, uploadId: string, documentId?: string) => Promise<void>;
+  onAccepted: (
+    upload: AcceptedUpload,
+    intent: { id: string; filename: string; targetId?: string },
+  ) => Promise<void>;
 }) {
   const [uploads, setUploads] = useState<LocalUpload[]>([]);
   const nextKey = useRef(0);
@@ -112,7 +115,11 @@ export function useUploads({
         documentId ? `/api/documents/${documentId}/versions` : '/api/documents',
         { uploadId: intent.uploadId },
       );
-      await accepted.current(result, intent.uploadId, documentId);
+      await accepted.current(result, {
+        id: intent.uploadId,
+        filename: file.name,
+        targetId: documentId,
+      });
       setUploads((items) => items.filter((item) => item.key !== key));
     } catch (error) {
       update({ phase: 'failed', error: reason(error, 'The upload failed.') });

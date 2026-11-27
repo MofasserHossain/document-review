@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { requireExtractionConfig } from '@/lib/extraction-config';
 import { db } from '@review/core/db';
 import { maxPdfBytes } from '@review/core/pdf-limits';
 import { deleteObject, readPdf, savePdf, signUpload } from '@review/core/storage';
@@ -67,6 +68,7 @@ export async function createIntent({ type, documentId, filename, size }: UploadI
   if (size !== undefined && size > maxPdfBytes) {
     throw new ApiError(413, 'PDF exceeds 10 MiB.');
   }
+  requireExtractionConfig();
   const id = randomUUID();
   const stagingKey = `staging/${id}`;
   await db.uploadDocument.create({
@@ -86,6 +88,7 @@ export async function createIntent({ type, documentId, filename, size }: UploadI
 export async function acceptUpload(request: Request, targetId?: string) {
   const multipart = request.headers.get('content-type')?.includes('multipart/form-data');
   if (multipart) {
+    requireExtractionConfig();
     const contentLength = Number(request.headers.get('content-length'));
     if (contentLength > maxPdfBytes + 65536) {
       throw new ApiError(413, 'PDF exceeds 10 MiB.');
@@ -124,6 +127,7 @@ export async function acceptUpload(request: Request, targetId?: string) {
   if (intent.status === 'FAILED') {
     throw new ApiError(410, intent.failure ?? 'This upload failed.');
   }
+  requireExtractionConfig();
   const stagingKey = intent.stagingKey ?? `staging/${intent.id}`;
   let accepted;
   try {

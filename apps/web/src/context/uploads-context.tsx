@@ -6,9 +6,10 @@ import { createContext, use, useCallback, useMemo, type ReactNode } from 'react'
 
 import { selectVersion } from '@/hooks/use-selected-version';
 import { useUploads, type LocalUpload } from '@/hooks/use-uploads';
+import { isExtracting } from '@/lib/polling';
 import type { DocumentType } from '@/lib/schemas';
 import { documentKeys } from '@/queries/documents';
-import { uploadIntentKeys } from '@/queries/upload-intents';
+import { uploadIntentKeys, type UploadIntent } from '@/queries/upload-intents';
 
 type Uploads = {
   // The review page's document, whose uploads are revisions. The document list has none.
@@ -32,20 +33,25 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
     start: startUpload,
     forget,
   } = useUploads({
-    onAccepted: async (upload, uploadId, targetId) => {
+    onAccepted: async (upload, { id, filename, targetId }) => {
       if (upload.id === documentId) {
         selectVersion(undefined);
       }
       const queryKey = uploadIntentKeys.list(targetId);
+      const status = upload.currentVersion.status;
+      if (isExtracting(status)) {
+        // Keep the confirmed upload visible if the first status refresh fails.
+        await queryClient.cancelQueries({ queryKey });
+        queryClient.setQueryData<UploadIntent[]>(queryKey, (pending = []) => [
+          { id, filename, status, documentId: upload.id, failure: null },
+          ...pending.filter((item) => item.id !== id),
+        ]);
+      }
       await queryClient.invalidateQueries({ queryKey, refetchType: 'all' });
       if (targetId) {
         await queryClient.invalidateQueries({ queryKey: documentKeys.detailPrefix(targetId) });
-      } else {
-        const pending = queryClient.getQueryData<{ id: string }[]>(queryKey);
-        // A fast extraction may have finished before any upload poll saw it.
-        if (pending && !pending.some((item) => item.id === uploadId)) {
-          await queryClient.invalidateQueries({ queryKey: documentKeys.list });
-        }
+      } else if (!isExtracting(status)) {
+        await queryClient.invalidateQueries({ queryKey: documentKeys.list });
       }
     },
   });
