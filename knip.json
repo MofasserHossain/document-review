@@ -6,7 +6,12 @@
     },
     "apps/web": {
       "ignoreDependencies": ["shadcn"],
-      "entry": ["e2e/tests/**/*.spec.ts", "e2e/live/**/*.spec.ts", "e2e/mock-model.mjs"]
+      "entry": [
+        "e2e/tests/**/*.spec.ts",
+        "e2e/live/**/*.spec.ts",
+        "e2e/mock-model.mjs",
+        "src/**/*.test.ts"
+      ]
     },
     "apps/worker": {
       "entry": ["src/**/*.test.ts"],

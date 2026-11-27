@@ -33,7 +33,7 @@ Upload a PDF and see verified evidence through the local Compose stack.
 
 - [x] Unit test structured values, multiline evidence, absent fields and fabricated quotes using deterministic response data.
 - [x] Exercise signed PUT and CORS in the browser, multipart in an API test, concurrent finalization in Postgres, and retrieval after the storage container restarts.
-- [ ] Smoke test real invoice extraction with a worker-side LLM key.
+- [x] Smoke test real invoice extraction with a worker-side LLM key.
 
 ## Scope
 
@@ -48,3 +48,10 @@ Extraction now uses AI SDK structured output and Zod. Automated checks validate 
 The isolated signed-upload regression passed with a `lune.localhost` request origin. Both the bucket preflight and PUT returned matching CORS headers, and extraction completed.
 
 The worker SDK regression verifies Groq requests target `/openai/v1/chat/completions`, whether the configured base URL includes `/v1` or omits it. Worker tests, lint, typings, and Knip passed. No live provider call was made for this regression.
+
+Live check on 2026-11-27, with the worker-side key for Groq `openai/gpt-oss-20b`:
+
+- The invoice was extracted with 5 of 5 values verified, on an isolated stack and again after the authorized local reset.
+- `pnpm test:smoke` passed against both stacks. It covered signed upload, concurrent finalization, review, v2 carry-over with 3 carried and 2 pending, and multipart upload.
+- Details are in [issue 05](05-audit-fixes.md) and [upload-review-states issue 04](../../upload-review-states/issues/04-verify-clean-database.md).
+- OpenAI's default model wasn't run, because no OpenAI key is configured.

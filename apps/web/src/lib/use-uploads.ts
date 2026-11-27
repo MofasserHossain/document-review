@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { request } from '@/lib/review-client';
+import type { DocumentType } from '@/lib/schemas';
 
 export type UploadIntent = {
   id: string;
@@ -92,7 +93,7 @@ export function useUploads({
   }, []);
 
   const start = useCallback(
-    async (file: File, type: string) => {
+    async (file: File, type: DocumentType) => {
       nextKey.current += 1;
       const key = `upload-${nextKey.current}`;
       const update = (patch: Partial<LocalUpload>) => {

@@ -1,3 +1,5 @@
+import type { FieldType } from '@review/core/evidence';
+
 export type Document = {
   id: string;
   title: string;
@@ -13,6 +15,7 @@ type Review = {
 type Field = {
   id: string;
   field: string;
+  type: FieldType;
   value: string | number | null;
   evidence: string | null;
   gapReason: string | null;

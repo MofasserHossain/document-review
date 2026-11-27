@@ -1,6 +1,10 @@
-import { acceptUpload, uploadResponse } from '@/lib/uploads';
+import { parseInput, respond } from '@/lib/api-route';
+import { documentParams } from '@/lib/schemas';
+import { acceptUpload } from '@/lib/uploads';
 
-export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  return uploadResponse(() => acceptUpload(request, id), 202);
+export function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  return respond(async () => {
+    const { id } = parseInput(documentParams, await params);
+    return acceptUpload(request, id);
+  }, 202);
 }

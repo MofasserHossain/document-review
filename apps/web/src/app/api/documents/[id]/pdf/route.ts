@@ -1,23 +1,27 @@
+import { ApiError, parseInput, readQuery, respond } from '@/lib/api-route';
+import { documentParams, versionQuery } from '@/lib/schemas';
 import { db } from '@review/core/db';
 import { readPdf } from '@review/core/storage';
 
-export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  const versionId = new URL(request.url).searchParams.get('version');
-  const version = await db.documentVersion.findFirst({
-    where: { documentId: id, id: versionId ?? undefined },
-    orderBy: { number: 'desc' },
-    select: { objectKey: true },
-  });
-  if (!version) {
-    return Response.json({ error: 'PDF version not found.' }, { status: 404 });
-  }
-  const bytes = await readPdf(version.objectKey);
-  return new Response(new Uint8Array(bytes), {
-    headers: {
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': 'inline',
-      'Cache-Control': 'private, no-store',
-    },
+export function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  return respond(async () => {
+    const { id } = parseInput(documentParams, await params);
+    const { version: versionId } = parseInput(versionQuery, readQuery(request));
+    const version = await db.documentVersion.findFirst({
+      where: { documentId: id, id: versionId },
+      orderBy: { number: 'desc' },
+      select: { objectKey: true },
+    });
+    if (!version) {
+      throw new ApiError(404, 'PDF version not found.');
+    }
+    const bytes = await readPdf(version.objectKey);
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': 'inline',
+        'Cache-Control': 'private, no-store',
+      },
+    });
   });
 }

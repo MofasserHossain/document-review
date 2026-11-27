@@ -12,6 +12,7 @@ export type Review = {
 export type Field = {
   id: string;
   field: string;
+  type: string;
   value: string | number | null;
   evidence: string | null;
   gapReason: string | null;
