@@ -61,7 +61,7 @@ services:
         condition: service_healthy
   web:
     <<: *app
-    command: sh -c 'pnpm --filter @review/web build && pnpm --filter @review/web start -H 0.0.0.0'
+    command: pnpm --filter @review/web start -H 0.0.0.0
     ports:
       - "127.0.0.1:${REVIEW_WEB_PORT:-3000}:3000"
     depends_on:
@@ -69,7 +69,10 @@ services:
         condition: service_completed_successfully
   worker:
     <<: *app
-    command: pnpm --filter @review/worker start
+    # Node runs as tini's child so SIGTERM reaches it and the in-progress version is requeued.
+    init: true
+    working_dir: /app/apps/worker
+    command: ["node", "src/main.ts"]
     environment:
       <<: *app-env
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

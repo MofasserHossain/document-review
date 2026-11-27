@@ -51,6 +51,7 @@ async function upload(file, documentId) {
     api(path, { uploadId: intent.uploadId }, 202),
   ]);
   assert.equal(one.id, two.id);
+  assert.equal(one.currentVersion.id, two.currentVersion.id);
   const overwritten = await fetch(intent.url, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/pdf' },
@@ -58,7 +59,7 @@ async function upload(file, documentId) {
   });
   assert.ok(overwritten.ok, await overwritten.text());
   const finalized = await fetch(
-    new URL(`/documents/${one.documentId}/pdf?version=${one.id}`, base),
+    new URL(`/documents/${one.id}/pdf?version=${one.currentVersion.id}`, base),
   );
   assert.deepEqual(
     Buffer.from(await finalized.arrayBuffer()),
@@ -79,7 +80,12 @@ async function extracted(documentId) {
 }
 
 const uploaded = await upload('invoice-001.pdf');
-const original = await extracted(uploaded.documentId);
+assert.equal('objectKey' in uploaded, false, 'Upload responses must not expose storage keys.');
+const opened = await api(`/documents/${uploaded.id}`);
+assert.equal(opened.id, uploaded.id);
+assert.equal(opened.currentVersion.id, uploaded.currentVersion.id);
+assert.ok(['queued', 'extracting', 'extracted'].includes(opened.status), opened.status);
+const original = await extracted(uploaded.id);
 assert.equal(original.values.length, 5);
 for (const field of original.values) {
   assert.ok(field.evidence && field.value !== null, field.field);
@@ -90,8 +96,8 @@ for (const field of original.values) {
       : { decision: 'approve' },
   );
 }
-await upload('invoice-001.v2.pdf', uploaded.documentId);
-const revision = await extracted(uploaded.documentId);
+await upload('invoice-001.v2.pdf', uploaded.id);
+const revision = await extracted(uploaded.id);
 assert.deepEqual(revision.progress, { pending: 2, approved: 0, corrected: 0, carriedOver: 3 });
 assert.deepEqual(
   revision.values
@@ -112,11 +118,19 @@ for (const [key, before, after] of [
   assert.equal(field.previous.value, before);
   assert.equal(field.value, after);
 }
-const previous = await api(`/documents/${uploaded.documentId}?version=${original.id}`);
+const previous = await api(`/documents/${uploaded.id}?version=${original.id}`);
 assert.equal(previous.selectedVersion.number, 1);
-const pdf = await fetch(
-  new URL(`/documents/${uploaded.documentId}/pdf?version=${original.id}`, base),
+const superseded = await api(
+  `/values/${original.values[0].id}/review`,
+  { decision: 'correct', value: 'Edited history' },
+  409,
 );
+assert.match(superseded.error, /superseded/);
+assert.deepEqual(
+  (await api(`/documents/${uploaded.id}?version=${original.id}`)).selectedVersion.values[0].review,
+  previous.selectedVersion.values[0].review,
+);
+const pdf = await fetch(new URL(`/documents/${uploaded.id}/pdf?version=${original.id}`, base));
 assert.equal(pdf.headers.get('Content-Type'), 'application/pdf');
 assert.equal(
   Buffer.from(await pdf.arrayBuffer())

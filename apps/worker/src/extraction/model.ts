@@ -12,6 +12,7 @@ export async function extractWithModel({
   prompt,
   fieldKeys,
   recordResponse,
+  signal,
   fetchResponse = fetch,
 }: {
   apiKey: string;
@@ -20,6 +21,7 @@ export async function extractWithModel({
   prompt: ReturnType<typeof buildExtractionPrompt>;
   fieldKeys: string[];
   recordResponse: (body: string) => Promise<void>;
+  signal?: AbortSignal;
   fetchResponse?: typeof fetch;
 }): Promise<z.infer<ReturnType<typeof extractionResponseSchema>>['fields']> {
   const provider = createOpenAI({
@@ -41,9 +43,13 @@ export async function extractWithModel({
       name: 'document_fields',
       schema: extractionResponseSchema(fieldKeys),
     }),
-    maxOutputTokens: 4096,
-    maxRetries: 0,
-    abortSignal: AbortSignal.timeout(60000),
+    // Reasoning models count their reasoning toward this limit, so leave room beyond the JSON.
+    maxOutputTokens: 16384,
+    // Rate limits and provider 5xx responses are retried with backoff; other errors fail at once.
+    maxRetries: 3,
+    abortSignal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
+      : AbortSignal.timeout(60000),
   });
   return output.fields;
 }

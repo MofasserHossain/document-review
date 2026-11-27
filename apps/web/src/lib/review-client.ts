@@ -17,12 +17,13 @@ type Field = {
   evidence: string | null;
   gapReason: string | null;
   review: Review | null;
-  previous: { value: string | number | null; review: Review | null } | null;
+  previous: { value: string | number | null; review: Review | null; versionNumber: number } | null;
 };
 export type Detail = {
   title: string;
+  status: string;
   versions: { id: string; number: number; status: string }[];
-  currentVersion: { id: string; status: string };
+  currentVersion: { id: string; number: number; status: string };
   selectedVersion: {
     id: string;
     number: number;

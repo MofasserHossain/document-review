@@ -32,7 +32,7 @@ Recover interrupted extraction and Redis loss through the local Compose stack.
 
 ## Verification
 
-- [ ] Run integration checks that kill a worker mid-job, flush Redis, deliver duplicate jobs, expire a claim, and inject parsing and provider failures.
+- [x] Run integration checks that kill a worker mid-job, flush Redis, deliver duplicate jobs, expire a claim, and inject parsing and provider failures.
 - [x] Verify successful results and reviews survive a Redis flush. Repeat the review preservation check once issue 02 is integrated.
 
 ## Scope
@@ -46,3 +46,5 @@ Killed the worker during a delayed test-model request, flushed the local Redis, 
 A corrupt PDF also reached durable failed status with a visible reason.
 
 `pnpm test:integration` now reproduces these checks in its own Compose project. It also injects duplicate BullMQ deliveries and submits new work during a Redis outage. Both cases passed with persisted results and no duplicate extraction fields.
+
+On 2026-11-27, `pnpm test:integration` passed with the 30-second renewable lease. The killed worker's claim now expires on its own rather than through the earlier SQL shortcut. A separate case stops the worker mid-extraction and sees the version requeued at once.

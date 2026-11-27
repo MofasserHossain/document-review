@@ -17,6 +17,8 @@ function storageClient(endpoint: string | undefined) {
     ...(endpoint ? { forcePathStyle: true } : {}),
     requestChecksumCalculation: 'WHEN_REQUIRED',
     responseChecksumValidation: 'WHEN_REQUIRED',
+    // An unresponsive bucket must fail the request rather than hold an extraction lease.
+    requestHandler: { connectionTimeout: 5000, requestTimeout: 30000 },
   });
 }
 
@@ -35,8 +37,10 @@ export function signUpload(key: string, expiresIn: number) {
   );
 }
 
-export async function readPdf(key: string) {
-  const object = await storage.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+export async function readPdf(key: string, signal?: AbortSignal) {
+  const object = await storage.send(new GetObjectCommand({ Bucket: bucket, Key: key }), {
+    abortSignal: signal,
+  });
   if (!object.Body) {
     throw new Error('PDF object has no content.');
   }

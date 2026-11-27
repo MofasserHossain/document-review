@@ -21,6 +21,28 @@ function validValue(value: unknown, type: FieldType): value is string | number {
   return true;
 }
 
+const escapePattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Models reproduce words exactly but often rewrite PDF whitespace, for example by joining a
+// wrapped line with a space. Every other character must match. A whitespace run without a form
+// feed can't cross a page break. Returns the exact passage from the source text.
+export function locateEvidence(text: string, quote: string) {
+  const parts = quote.trim().split(/(\s+)/);
+  if (!parts[0]) {
+    return null;
+  }
+  const pattern = parts
+    .map((part, index) =>
+      index % 2 === 0
+        ? escapePattern(part)
+        : part.includes('\f')
+          ? String.raw`[^\S\f]*\f\s*`
+          : String.raw`[^\S\f]+`,
+    )
+    .join('');
+  return new RegExp(pattern).exec(text)?.[0] ?? null;
+}
+
 export function validateFields(
   definitions: readonly FieldDefinition[],
   rows: unknown[],
@@ -46,12 +68,18 @@ export function validateFields(
           : 'Field not found.',
       );
     }
-    if (!validValue(row.value, type)) {
+    // Models sometimes return a money amount as a JSON number; its decimal string is the same amount.
+    const value =
+      type === 'money' && typeof row.value === 'number' && Number.isFinite(row.value)
+        ? String(row.value)
+        : row.value;
+    if (!validValue(value, type)) {
       return gap('The returned value has an invalid format.');
     }
-    if (typeof row.evidence !== 'string' || !row.evidence.trim() || !text.includes(row.evidence)) {
+    const evidence = typeof row.evidence === 'string' ? locateEvidence(text, row.evidence) : null;
+    if (!evidence) {
       return gap('The source quote does not occur verbatim in the PDF text.');
     }
-    return { field, value: row.value, evidence: row.evidence, gapReason: null };
+    return { field, value, evidence, gapReason: null };
   });
 }

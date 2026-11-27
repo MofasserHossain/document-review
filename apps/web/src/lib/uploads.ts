@@ -4,7 +4,7 @@ import { db } from '@review/core/db';
 import { maxPdfBytes } from '@review/core/pdf-limits';
 import { deleteObject, readPdf, savePdf, signUpload } from '@review/core/storage';
 
-import { publicVersion } from './api-status.ts';
+import { publicUpload } from './api-status.ts';
 
 export class UploadError extends Error {
   constructor(
@@ -42,15 +42,44 @@ async function resolveType(type: unknown, targetId?: string) {
   return validateType(parent.type);
 }
 
+function validateFilename(filename: unknown) {
+  if (typeof filename !== 'string' || !filename.trim() || filename.length > 255) {
+    throw new UploadError(400, 'Provide a valid filename.');
+  }
+  return filename;
+}
+
+const uploadLifetimeSeconds = 300;
+const uploadExpiry = () => new Date(Date.now() + uploadLifetimeSeconds * 1000);
+
+// Only an upload still in progress can fail. A completed or already failed upload keeps its state.
+export async function failUpload(id: string, reason: string) {
+  const failed = await db.uploadDocument.updateMany({
+    where: { id, status: 'UPLOADING' },
+    data: { status: 'FAILED', failure: reason.slice(0, 300) },
+  });
+  return failed.count > 0;
+}
+
+// A rejected upload keeps its reason so the reviewer can see why no version appeared.
+async function recordingFailure<T>(uploadId: string, action: () => Promise<T>) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error instanceof UploadError) {
+      await failUpload(uploadId, error.message);
+    }
+    throw error;
+  }
+}
+
 export async function createIntent(
   type: unknown,
   filename: unknown,
   targetId?: string,
   size?: unknown,
 ) {
-  if (typeof filename !== 'string' || !filename.trim() || filename.length > 255) {
-    throw new UploadError(400, 'Provide a valid filename.');
-  }
+  const name = validateFilename(filename);
   if (size !== undefined) {
     if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) {
       throw new UploadError(400, 'Provide a valid PDF file size.');
@@ -59,16 +88,20 @@ export async function createIntent(
       throw new UploadError(413, 'PDF exceeds 10 MiB.');
     }
   }
-  const expiresIn = 300;
-  const intent = await db.uploadDocument.create({
+  const id = randomUUID();
+  const stagingKey = `staging/${id}`;
+  await db.uploadDocument.create({
     data: {
+      id,
       type: await resolveType(type, targetId),
-      filename,
+      filename: name,
       targetId,
-      expiresAt: new Date(Date.now() + expiresIn * 1000),
+      stagingKey,
+      size: typeof size === 'number' ? size : undefined,
+      expiresAt: uploadExpiry(),
     },
   });
-  return { uploadId: intent.id, url: await signUpload(`staging/${intent.id}`, expiresIn) };
+  return { uploadId: id, url: await signUpload(stagingKey, uploadLifetimeSeconds) };
 }
 
 export async function acceptUpload(request: Request, targetId?: string) {
@@ -83,17 +116,18 @@ export async function acceptUpload(request: Request, targetId?: string) {
     if (!(file instanceof File) || !file.size) {
       throw new UploadError(400, 'Provide a PDF file.');
     }
-    if (file.size > maxPdfBytes) {
-      throw new UploadError(413, 'PDF exceeds 10 MiB.');
-    }
-    return publicVersion(
-      await acceptPdf(
-        Buffer.from(await file.arrayBuffer()),
-        file.name,
-        await resolveType(form.get('type'), targetId),
-        targetId,
-      ),
-    );
+    const filename = validateFilename(file.name || 'upload.pdf');
+    const type = await resolveType(form.get('type'), targetId);
+    const upload = await db.uploadDocument.create({
+      data: { type, filename, targetId, size: file.size, expiresAt: uploadExpiry() },
+    });
+    return recordingFailure(upload.id, async () => {
+      if (file.size > maxPdfBytes) {
+        throw new UploadError(413, 'PDF exceeds 10 MiB.');
+      }
+      const bytes = Buffer.from(await file.arrayBuffer());
+      return publicUpload(await acceptPdf(bytes, filename, type, targetId, upload.id));
+    });
   }
 
   const body = await request.json();
@@ -108,14 +142,41 @@ export async function acceptUpload(request: Request, targetId?: string) {
     throw new UploadError(404, 'Upload not found.');
   }
   if (intent.version) {
-    return publicVersion(intent.version);
+    return publicUpload(intent.version);
   }
-  if (intent.expiresAt <= new Date()) {
-    throw new UploadError(410, 'Upload expired.');
+  if (intent.status === 'FAILED') {
+    throw new UploadError(410, intent.failure ?? 'This upload failed.');
   }
-  let bytes: Buffer;
+  const stagingKey = intent.stagingKey ?? `staging/${intent.id}`;
+  let accepted;
   try {
-    bytes = await readPdf(`staging/${intent.id}`);
+    accepted = await recordingFailure(intent.id, async () => {
+      if (intent.expiresAt <= new Date()) {
+        throw new UploadError(410, 'Upload expired.');
+      }
+      return acceptPdf(
+        await readStaged(stagingKey),
+        intent.filename,
+        intent.type,
+        targetId,
+        intent.id,
+      );
+    });
+  } catch (error) {
+    // A concurrent finalize may have accepted the upload and removed its staged copy.
+    const winner = await db.documentVersion.findUnique({ where: { uploadIntentId: intent.id } });
+    if (winner) {
+      return publicUpload(winner);
+    }
+    throw error;
+  }
+  await deleteObject(stagingKey).catch((error) => console.error('Staging cleanup failed', error));
+  return publicUpload(accepted);
+}
+
+async function readStaged(stagingKey: string) {
+  try {
+    return await readPdf(stagingKey);
   } catch (error) {
     if (error instanceof Error && error.name === 'NoSuchKey') {
       throw new UploadError(409, 'Upload the PDF before finalizing.');
@@ -125,7 +186,6 @@ export async function acceptUpload(request: Request, targetId?: string) {
     }
     throw error;
   }
-  return publicVersion(await acceptPdf(bytes, intent.filename, intent.type, targetId, intent.id));
 }
 
 async function acceptPdf(
@@ -146,6 +206,14 @@ async function acceptPdf(
         const accepted = await tx.documentVersion.findUnique({ where: { uploadIntentId } });
         if (accepted) {
           return accepted;
+        }
+        // The client or the expiry sweep may have failed this upload after the checks above.
+        const upload = await tx.uploadDocument.findUniqueOrThrow({
+          where: { id: uploadIntentId },
+          select: { status: true, failure: true },
+        });
+        if (upload.status === 'FAILED') {
+          throw new UploadError(410, upload.failure ?? 'This upload failed.');
         }
       }
       let documentId = targetId;

@@ -5,21 +5,34 @@ import { useParams } from 'next/navigation';
 import { useEffect, useId, useState } from 'react';
 
 import { ExtractionStatus } from '@/components/extraction-status';
+import { ReviewStatus } from '@/components/review-status';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SelectField } from '@/components/ui/select';
+import { UploadCards } from '@/components/upload-cards';
 import { UploadForm } from '@/components/upload-form';
 import { inputClass, isExtracting, request, type Detail } from '@/lib/review-client';
+import { useUploads, type UploadIntent } from '@/lib/use-uploads';
 
 export default function ReviewPage() {
   const { id } = useParams<{ id: string }>();
   const [selectedVersion, setSelectedVersion] = useState('');
   const [detail, setDetail] = useState<Detail>();
+  const [intents, setIntents] = useState<UploadIntent[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<string>();
   const [saving, setSaving] = useState(false);
   const versionControlId = useId();
+  const { uploads, start, dismiss } = useUploads({
+    documentId: id,
+    onAccepted: () => {
+      setSelectedVersion('');
+      setError('');
+      setEditing(undefined);
+      setRefreshKey((key) => key + 1);
+    },
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -27,12 +40,17 @@ export default function ReviewPage() {
     async function refresh() {
       try {
         const query = selectedVersion ? `?version=${encodeURIComponent(selectedVersion)}` : '';
-        const result = await request<Detail>(`/api/documents/${id}${query}`);
+        const [result, pending] = await Promise.all([
+          request<Detail>(`/api/documents/${id}${query}`),
+          request<UploadIntent[]>(`/api/upload-intents?documentId=${encodeURIComponent(id)}`),
+        ]);
         if (!cancelled) {
           setDetail(result);
+          setIntents(pending);
           if (
             isExtracting(result.currentVersion.status) ||
-            isExtracting(result.selectedVersion.status)
+            isExtracting(result.selectedVersion.status) ||
+            pending.some((intent) => intent.status === 'uploading')
           ) {
             timer = setTimeout(() => void refresh(), 2000);
           }
@@ -50,6 +68,15 @@ export default function ReviewPage() {
     };
   }, [id, selectedVersion, refreshKey]);
 
+  async function dismissCard(card: { key: string; uploadId?: string }) {
+    try {
+      await dismiss(card);
+      setRefreshKey((key) => key + 1);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'The upload could not be dismissed.');
+    }
+  }
+
   async function mutate(url: string, data: unknown) {
     setSaving(true);
     setError('');
@@ -65,6 +92,7 @@ export default function ReviewPage() {
   }
 
   const version = detail?.selectedVersion;
+  const readOnly = Boolean(detail && version && version.id !== detail.currentVersion.id);
   const pdf = version ? `/api/documents/${id}/pdf?version=${version.id}` : '';
   return (
     <main className="w-full space-y-5 px-4 py-6 sm:px-8 2xl:px-10">
@@ -89,7 +117,10 @@ export default function ReviewPage() {
               <h1 className="text-2xl font-semibold tracking-tight break-words sm:text-3xl">
                 {detail.title}
               </h1>
-              <ExtractionStatus status={version.status} />
+              <div className="flex flex-wrap items-center gap-2">
+                <ExtractionStatus status={version.status} />
+                {version.status === 'extracted' && <ReviewStatus progress={version.progress} />}
+              </div>
             </div>
             <div className="flex flex-wrap items-end gap-3">
               <div className="grid gap-1 text-sm font-medium">
@@ -111,15 +142,15 @@ export default function ReviewPage() {
               <UploadForm
                 documentId={id}
                 disabled={isExtracting(detail.currentVersion.status)}
-                onUploaded={() => {
-                  setSelectedVersion('');
-                  setError('');
-                  setEditing(undefined);
-                  setRefreshKey((key) => key + 1);
-                }}
+                onStart={(file, type) => void start(file, type)}
               />
             </div>
           </header>
+          <UploadCards
+            local={uploads}
+            remote={intents}
+            onDismiss={(card) => void dismissCard(card)}
+          />
           <div className="grid items-start gap-5 lg:grid-cols-[minmax(21rem,2fr)_minmax(0,3fr)]">
             <section className="min-w-0 space-y-3" aria-label="Extracted fields">
               <h2 className="text-lg font-semibold">Extracted fields</h2>
@@ -128,6 +159,12 @@ export default function ReviewPage() {
                   {version.progress.pending} pending · {version.progress.approved} approved ·{' '}
                   {version.progress.corrected} corrected · {version.progress.carriedOver} carried
                   over
+                </p>
+              )}
+              {readOnly && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                  Version {version.number} is read-only. Review version{' '}
+                  {detail.currentVersion.number}, the current version.
                 </p>
               )}
               {isExtracting(version.status) && (
@@ -182,12 +219,12 @@ export default function ReviewPage() {
                     )}
                     {field.previous && (
                       <p className="border-t pt-2 text-sm text-muted-foreground">
-                        Previous: {field.previous.value ?? 'Gap'} ·{' '}
-                        {field.previous.review?.decision ?? 'Pending'}{' '}
+                        Previous (v{field.previous.versionNumber}): {field.previous.value ?? 'Gap'}{' '}
+                        · {field.previous.review?.decision ?? 'Pending'}{' '}
                         {field.previous.review?.reviewedValue} {field.previous.review?.note}
                       </p>
                     )}
-                    {editing === field.id ? (
+                    {readOnly ? null : editing === field.id ? (
                       <form
                         className="space-y-2"
                         onSubmit={(event) => {

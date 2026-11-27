@@ -36,6 +36,48 @@ await test('rejects impossible dates and duplicate model results', () => {
   assert.match(validateFields(fields, [row, row], 'quote')[0].gapReason!, /multiple/);
 });
 
+await test('accepts a quote that differs from the PDF text only in whitespace and stores the source passage', () => {
+  const text =
+    'The initial term shall be twenty-four (24)\nmonths, commencing on March 1, 2025.\n' +
+    '                    Total Due:      $5,230.29\n';
+  const [term, total] = validateFields(
+    [
+      { field: 'term_months', type: 'number' },
+      { field: 'total_amount', type: 'money' },
+    ],
+    [
+      { field: 'term_months', value: 24, evidence: 'twenty-four (24) months' },
+      { field: 'total_amount', value: '5230.29', evidence: ' Total Due: $5,230.29 ' },
+    ],
+    text,
+  );
+  assert.equal(term.evidence, 'twenty-four (24)\nmonths');
+  assert.equal(total.evidence, 'Total Due:      $5,230.29');
+  assert.ok(text.includes(term.evidence!) && text.includes(total.evidence!));
+});
+
+await test('stores a money amount returned as a JSON number as its decimal string', () => {
+  const text = 'Average asking rent for a one-bedroom unit reached $1,985 per month,';
+  const [rent] = validateFields(
+    [{ field: 'average_rent_1br', type: 'money' }],
+    [{ field: 'average_rent_1br', value: 1985, evidence: text }],
+    text,
+  );
+  assert.equal(rent.value, '1985');
+  assert.equal(rent.evidence, text);
+});
+
+await test('rejects a quote that changes any character other than whitespace', () => {
+  const text = 'Harborview Residential LP ("Landlord") and Dana Okafor ("Tenant").';
+  const [tenant] = validateFields(
+    [{ field: 'tenant_name', type: 'string' }],
+    [{ field: 'tenant_name', value: 'Dana Okafor', evidence: 'Dana Okafor (\\"Tenant\\")' }],
+    text,
+  );
+  assert.equal(tenant.value, null);
+  assert.match(tenant.gapReason ?? '', /verbatim/);
+});
+
 await test('matches a later-page quote and rejects a quote that erases the page boundary', () => {
   const definitions = [{ field: 'total_amount', type: 'money' }] as const;
   const text = 'Continued on page 2\n\fTotal Due: $565.00\n\f';
@@ -48,4 +90,10 @@ await test('matches a later-page quote and rejects a quote that erases the page 
     text,
   );
   assert.match(gap.gapReason ?? '', /verbatim/);
+  const [spanning] = validateFields(
+    definitions,
+    [{ ...field, evidence: 'Continued on page 2\n\fTotal Due: $565.00' }],
+    text,
+  );
+  assert.equal(spanning.evidence, 'Continued on page 2\n\fTotal Due: $565.00');
 });

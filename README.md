@@ -1,20 +1,22 @@
 # Document Review
 
-A local PDF extraction and review app for invoices, leases, and market reports.
+A local PDF extraction and review app for invoices, leases and market reports. A worker extracts each field with an LLM and keeps a value only when its quote is found in the PDF's text. A reviewer approves or corrects each value. When a revised PDF arrives, reviews whose evidence didn't change carry forward.
 
 ## Run locally
 
-1. Copy `.env.example` to `.env` and set `OPENAI_API_KEY`. The key is available only to the worker. `OPENAI_MODEL` can select a structured-output-capable model.
-2. Run `docker compose up --build` from the root. Setup applies Prisma migrations, creates the private bucket, and seeds version 1 of the three sample documents.
-3. Open `http://localhost:3000` to see the document list. Open the original invoice to see its extracted fields and PDF side by side. Review its five fields, then upload `fixtures/documents/invoice-001.v2.pdf` from the invoice's revision form. Three reviews should carry over. The due date and total should be pending.
+1. Copy `.env.example` to `.env` and set `OPENAI_API_KEY`. Only the worker receives the key. `OPENAI_MODEL` selects a model with structured output, and `OPENAI_API_URL` selects another OpenAI-compatible provider.
+2. Run `docker compose up --build` from the root. Setup applies the Prisma migrations, creates the private bucket and seeds version 1 of the three sample documents.
+3. Open `http://localhost:3000`. The list shows each document's extraction status and review state.
+4. Open the invoice. Its five fields sit beside the PDF, each with its source quote. Approve or correct all five.
+5. Use **Upload revision** to upload `fixtures/documents/invoice-001.v2.pdf`. Three reviews carry over. The due date and total return to pending, with their version 1 values and reviews shown beside them.
 
-Compose runs `pnpm --filter @review/core db:migrate` before seeding. For an existing database, that command applies committed migrations using `DATABASE_URL`. The replacement baseline assumes a fresh database. Earlier local demo databases need a reset before using it. Run `pnpm --filter @review/core db:generate` to regenerate the Prisma client after schema changes.
+Without a key, extraction fails with a retryable message. Uploads over 10 MiB are rejected. The worker sends all pages of a text-layer PDF in one request, up to 50 pages, 1 MiB of text and 15 seconds of parsing. A PDF beyond these limits, or with no readable text, fails with a specific message.
 
-A missing provider key appears as a retryable extraction failure. The worker reads all pages of a text-layer PDF in one request and preserves page breaks for evidence validation. Uploads over 10 MiB are rejected. Extraction supports up to 50 pages, 1 MiB of parsed text, and 15 seconds of PDF parsing. A PDF beyond these extraction limits, or one with no readable text, shows a specific failure message.
+To reset local data, run `docker compose down -v`. It deletes the `take-home-assignment_postgres` and `take-home-assignment_bucket` volumes: every document, version, review, extraction attempt, upload record and stored PDF. The next `docker compose up` migrates an empty database and seeds the three samples again. Migrations are additive, so an existing database upgrades in place without a reset.
 
 ## Development
 
-Docker installs the dependencies, applies Prisma migrations, and initializes storage before launching Next.js and the watched worker.
+Docker installs the dependencies, applies Prisma migrations and initializes storage before it starts Next.js and the watched worker.
 
 ```sh
 pnpm dev               # Configured model provider, no seeding
@@ -23,30 +25,88 @@ pnpm dev --mock        # Deterministic provider, no API key
 pnpm dev --mock --seed # Deterministic provider and fixtures
 ```
 
-The launcher prints the URL. It prefers port 3000 for the app and 9000 for the bucket and tries the next available port if either is busy. Existing data is retained. Use Ctrl+C to stop, and rerun after dependency or migration changes. Compose definitions live in `devservices/`. Root `docker compose up` still seeds the fixtures by default for the evaluator.
+The launcher prints the URL. It prefers port 3000 for the app and 9000 for the bucket, and tries the next free port if either is busy. Existing data is kept. Use Ctrl+C to stop, and rerun after dependency or migration changes. Compose definitions live in `devservices/`. A root `docker compose up` seeds the fixtures by default.
 
-## Architecture
+## Layout
 
-- `apps/web` contains the Next.js UI and REST API. The upload form uses a signed PUT and a separate finalize request. The primary upload endpoints also accept multipart PDFs.
-- `apps/worker` runs BullMQ, reconciles work from Postgres, parses PDFs using Poppler, and calls OpenAI through the AI SDK with a versioned system prompt and Zod-validated structured output. The worker separately validates field types and checks quotes against the exact source text.
-- `packages/core` shares Prisma 7 with the PostgreSQL driver adapter, S3 access, evidence validation, and review rules. PostgreSQL and the private S3-compatible bucket have persistent Compose volumes.
+| Package | Role |
+|---|---|
+| `apps/web` | Next.js review UI and the REST API route handlers |
+| `apps/worker` | BullMQ worker that claims a version, parses it with Poppler, calls the model, validates the result and publishes it |
+| `packages/core` | Prisma 7 client and migrations, S3 storage, evidence matching and review rules |
+| `packages/tsconfigs`, `packages/oxlint-configs` | Shared compiler and lint settings |
 
-A document owns ordered versions. Each version references a finalized immutable PDF and its parsed text. Attempts record the rendered prompt, raw model response when available, and execution outcome. Field results belong to one version. A review records a human decision separately from the model's value. An unchanged verbatim quote for the same field carries the prior review forward with its provenance. Progress reports pending, approved, corrected, and carried-over as separate counts.
+The web app and the worker are separate processes. A slow or failing model never blocks an upload or a review, and the worker can restart on its own. The rules both sides must agree on (how evidence is matched, when a review carries over and how progress is counted) live once in `packages/core`. Turborepo runs build, lint, typings and tests for each package. The core build generates the Prisma client the other tasks depend on.
 
-Finalization snapshots the uploaded PDF under a server-only key before committing a queued version. Repeated finalization returns the existing version. Revision finalization and retry lock the parent document to serialize their decisions. A revision during active extraction returns HTTP 409.
+## Schema
 
-Redis jobs carry version IDs. A periodic reconciliation loop recovers queued work and expires abandoned attempts. Database claims gate execution, and attempt ownership gates publication. The worker commits the fields, carried reviews, and completed status in one transaction. A Redis flush can remove queue entries while the durable jobs and completed results remain in Postgres.
+| Table | Holds | Why |
+|---|---|---|
+| `Document` | Type and title | A stable identity across revisions |
+| `DocumentVersion` | Number, immutable PDF key, parsed text, status, active attempt and lease | One row per uploaded PDF. Old versions stay queryable, and version N's evidence is always checked against version N's own text. |
+| `ExtractionAttempt` | Rendered prompt, raw model response, model and outcome | Every try is kept for debugging, including interrupted and failed ones |
+| `ExtractedField` | Field, typed value and exact quote, or a gap reason | Unique per version and field, so repeating an extraction can't duplicate values |
+| `FieldReview` | Decision, reviewed value, note and the review it was carried from | Kept apart from the model's value, so a correction sits beside the extraction and both stay visible |
+| `UploadDocument` | One upload attempt: staging key, status, failure reason, expiry and dismissal | A failed upload is visible and never creates a version |
+
+## Extraction and consistency
+
+Postgres is the system of record. An accepted upload commits its version as `queued`, and the web app never talks to Redis. Every two seconds, the worker's reconciler adds queued versions to BullMQ, using the version ID as the job ID. It also requeues any version whose lease has expired. Redis only distributes work, so a lost or duplicated job is harmless.
+
+- **Claim:** a worker moves a version from `queued` to `extracting` in one conditional update and records an attempt. It holds a 30-second lease and renews it every 10 seconds. A second delivery of the same job finds nothing to claim.
+- **Publish:** fields, carried reviews and the `extracted` status commit in one transaction, and only while the attempt still owns the version. A stale attempt may finish its work, but it can't publish.
+- **Failure:** a parsing or model error stores `failed` with its reason, and Retry queues the same version again. Rate limits and provider server errors are retried three times before that.
+- **Restart:** a worker stopped with SIGTERM aborts its model call and returns the version to `queued` at once. A killed worker's lease expires within 30 seconds, and the reconciler requeues the version. An attempt that runs longer than three minutes fails.
+- **Redis loss:** after a flush or an outage, the next pass re-enqueues queued versions from Postgres. Extracted values, reviews and visible failures are unaffected.
+
+## Decisions
+
+| Decision | Choice | Why |
+|---|---|---|
+| API framework | Next.js route handlers | One deployable serves the UI and API from the same origin. The separate worker carries the slow, failure-prone work. |
+| Status updates | Poll every 2 seconds, only while an extraction or upload is in progress | Extraction takes seconds, and few reviewers watch one page. Polling stops when idle and needs no extra infrastructure. |
+| Corrections | A review sits beside the model's value | Reviewers and audits can see both. The effective value is `reviewedValue`, falling back to `value`. |
+| Revision during extraction | Rejected with `409 Conflict` | A revision always compares against a finished version, so carry-over stays deterministic. |
+| Parsed text | Stored per version | An old version's evidence stays checkable and visible against its own text after newer versions exist. |
+| Evidence | The quote must match the stored text character for character, except that runs of whitespace may differ. A space may match a line break but never a page break. The stored evidence is the exact source passage. | A live run showed models rewrite PDF line wrapping, quoting `twenty-four (24)\nmonths` as `twenty-four (24) months`. Requiring every other character still rejects invented quotes. The prompt sends the document text unescaped, because JSON-escaped text led the model to copy `\"` into its quotes. |
+| Unchanged evidence | Same field and same quote after collapsing whitespace, compared with the latest extracted earlier version | The comparison ignores position, so inserted paragraphs and reflowed layout don't break it. Gaps never carry over, because there's no evidence to compare. If the comparison is wrong, the cost is an extra review, never a trusted changed value. A failed revision is skipped, so its successor still carries reviews forward. |
+| Progress counts | Pending, approved, corrected and carried over are separate counts | A carried review counts once, as carried over. |
+| Old versions | Read-only. Reviewing a superseded version returns 409. | History stays the record that later versions carried from. |
+| Upload outcomes | Every signed or multipart upload is recorded. A failed one shows its reason until dismissed. | A rejected PDF or interrupted transfer is visible without creating a version. |
 
 ## Verification
 
-- `pnpm verify` runs separate lint, typings, Knip, formatting, unit tests, and build checks.
-- `pnpm test:integration` builds and runs a uniquely named Compose test project on temporary local ports with real Postgres, Redis and S3-compatible storage, plus a deterministic model. It verifies seed output for all three types, uploads, v2 review carry-over, invalid evidence, provider and parser failures, retries, worker interruption, Redis loss, and bucket persistence. It tears down its own project and volumes. No provider key is needed.
-- `pnpm test:e2e` runs the integration suite and adds a Playwright browser walkthrough of upload, correction, approval, revision history, and the PDF pane. Install Chromium once with `pnpm exec playwright install chromium`, or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to your installed Chrome binary.
-- With the Compose stack and provider key configured, `pnpm test:smoke` runs signed uploads, concurrent finalization, reviews, v2 carry-over, and historical PDF retrieval. It creates a fresh invoice and makes live model calls.
+- `pnpm verify` runs lint, typings, Knip, formatting, unit tests and the build as separate checks.
+- `pnpm test:integration` builds a uniquely named Compose project on temporary local ports, with real Postgres, Redis and S3-compatible storage and a deterministic model. It covers:
+  - seed output for all three document types
+  - signed and multipart uploads
+  - upload failures, expiry and dismissal
+  - v2 carry-over and carry-over after a failed revision
+  - invalid evidence
+  - provider and parser failures, and retries
+  - a killed worker and a stopped worker
+  - Redis loss and duplicate jobs
+  - bucket persistence
 
-## Scope and scaling
+  It tears down its own project and volumes, and needs no provider key.
+- `pnpm test:e2e` runs the integration suite, then a Playwright walkthrough in Chromium. The walkthrough covers failed upload cards, extraction states, correction and approval, v2 carry-over to Review complete, read-only history, visible gaps and the PDF pane. Install Chromium once with `pnpm exec playwright install chromium`, or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to your Chrome binary.
+- With the stack running and a provider key set, `pnpm test:smoke` covers signed uploads, concurrent finalization, reviews, v2 carry-over, read-only history and historical PDF retrieval. It creates a fresh invoice and makes live model calls.
 
-The split view uses the browser's PDF viewer with an open-file fallback. OCR, quote overlays, cloud deployment, and automatic document classification are outside the current scope. At 10,000 documents, add paginated listing, bounded reconciliation batches, attempt retention policies, and observability for queue lag and failed attempts. Extend staging and orphan cleanup before opening uploads to public traffic.
+## Cut and next
+
+- OCR for scanned PDFs, quote highlighting inside the PDF, automatic document classification and cloud deployment are out of scope. The split view uses the browser's PDF viewer, with a link to open the file.
+- A correction is stored as entered. Next, validate it and convert it to the field's type.
+- Give the model a per-field structured-output schema, so the provider enforces each value's type.
+- Clean up a staged file that is replaced after finalization, and a stored PDF whose upload transaction failed.
+- Keep a history of review decisions. Today a new decision replaces the previous one on the same field.
+
+## At 10,000 documents
+
+- Paginate the document list. Compute progress counts in SQL, or keep them on the version, instead of loading every field.
+- Reconcile in bounded batches using a partial index on queued and expiring versions. Run several workers, all claiming through the same conditional update.
+- Rate-limit model calls per provider, and add retention policies for attempts and upload records.
+- Track queue lag, attempt duration, failure reasons and the rate of false gaps for each model.
+- Serve PDFs from the bucket through short-lived signed URLs instead of through the web app.
 
 ---
 

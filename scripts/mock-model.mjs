@@ -46,7 +46,15 @@ createServer(async (request, response) => {
       chunks.push(chunk);
     }
     const input = JSON.parse(Buffer.concat(chunks).toString());
-    const { documentText, requestedFields } = JSON.parse(input.messages[1].content);
+    // The prompt is a JSON header line followed by the raw document text in a tagged block.
+    const content = input.messages[1].content;
+    const [header] = content.split('\n', 1);
+    const { requestedFields } = JSON.parse(header);
+    const open = '\n<document_text>\n';
+    const documentText = content.slice(
+      content.indexOf(open) + open.length,
+      content.lastIndexOf('\n</document_text>'),
+    );
     const fields = requestedFields.map(({ field }) => {
       const rule = fixtureFields[field];
       const match = rule && documentText.match(rule[0]);
@@ -67,7 +75,9 @@ createServer(async (request, response) => {
             gapReason: 'Field omitted by the deterministic test model.',
           };
     });
-    await setTimeout(requestMode === 'slow' ? 12000 : Number(process.env.MOCK_MODEL_DELAY_MS ?? 0));
+    // slow outlasts the API helper's timeout; brief keeps extraction states visible in the browser.
+    const delays = { slow: 12000, brief: 2500 };
+    await setTimeout(delays[requestMode] ?? Number(process.env.MOCK_MODEL_DELAY_MS ?? 0));
     response.end(
       JSON.stringify({
         id: 'local-test-completion',

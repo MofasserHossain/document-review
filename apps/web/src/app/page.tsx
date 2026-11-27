@@ -5,24 +5,40 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 import { ExtractionStatus } from '@/components/extraction-status';
+import { ReviewStatus } from '@/components/review-status';
+import { UploadCards } from '@/components/upload-cards';
 import { UploadForm } from '@/components/upload-form';
 import { documentTypeLabel, isExtracting, request, type Document } from '@/lib/review-client';
+import { useUploads, type UploadIntent } from '@/lib/use-uploads';
 
 export default function Home() {
   const router = useRouter();
   const [documents, setDocuments] = useState<Document[]>();
+  const [intents, setIntents] = useState<UploadIntent[]>([]);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState('');
+  const { uploads, start, dismiss } = useUploads({
+    onAccepted: (upload) => router.push(`/review/${upload.id}`),
+  });
 
+  // Polls only while an extraction or an upload is in progress.
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
-        const list = await request<Document[]>('/api/documents');
+        const [list, pending] = await Promise.all([
+          request<Document[]>('/api/documents'),
+          request<UploadIntent[]>('/api/upload-intents'),
+        ]);
         if (!cancelled) {
           setDocuments(list);
+          setIntents(pending);
           setError('');
-          if (list.some((doc) => isExtracting(doc.versions[0]?.status))) {
+          if (
+            list.some((doc) => isExtracting(doc.versions[0]?.status)) ||
+            pending.some((intent) => intent.status === 'uploading')
+          ) {
             timer = setTimeout(() => void refresh(), 2000);
           }
         }
@@ -38,7 +54,16 @@ export default function Home() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, []);
+  }, [refreshKey]);
+
+  async function dismissCard(card: { key: string; uploadId?: string }) {
+    try {
+      await dismiss(card);
+      setRefreshKey((key) => key + 1);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'The upload could not be dismissed.');
+    }
+  }
 
   return (
     <main className="mx-auto max-w-6xl space-y-7 px-4 py-8 sm:px-8 sm:py-12">
@@ -49,8 +74,9 @@ export default function Home() {
             Manage uploads and review extracted fields.
           </p>
         </div>
-        <UploadForm onUploaded={(id) => router.push(`/review/${id}`)} />
+        <UploadForm onStart={(file, type) => void start(file, type)} />
       </header>
+      <UploadCards local={uploads} remote={intents} onDismiss={(card) => void dismissCard(card)} />
       {error && (
         <p role="alert" className="text-sm text-red-700">
           {error}
@@ -109,19 +135,17 @@ export default function Home() {
                     <td className="px-4 py-3">
                       {version && <ExtractionStatus status={version.status} />}
                       {version?.status === 'extracted' && (
-                        <p className="mt-1 text-xs whitespace-nowrap text-muted-foreground md:hidden">
-                          {version.progress.pending
-                            ? `${version.progress.pending} pending`
-                            : 'Complete'}
-                        </p>
+                        <div className="mt-1 md:hidden">
+                          <ReviewStatus progress={version.progress} />
+                        </div>
                       )}
                     </td>
                     <td className="hidden px-4 py-3 whitespace-nowrap text-muted-foreground md:table-cell">
-                      {version?.status === 'extracted'
-                        ? version.progress.pending
-                          ? `${version.progress.pending} pending`
-                          : 'Complete'
-                        : '—'}
+                      {version?.status === 'extracted' ? (
+                        <ReviewStatus progress={version.progress} />
+                      ) : (
+                        '—'
+                      )}
                     </td>
                   </tr>
                 );

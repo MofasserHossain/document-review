@@ -1,6 +1,6 @@
-import { publicReview, publicVersion } from '@/lib/api-status';
+import { publicReview, publicStatus } from '@/lib/api-status';
 import { db } from '@review/core/db';
-import { reviewProgress, unchangedEvidence } from '@review/core/reviews';
+import { baselineVersion, reviewProgress, unchangedEvidence } from '@review/core/reviews';
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -24,7 +24,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (!selected) {
     return Response.json({ error: 'Version not found.' }, { status: 404 });
   }
-  const prior = document.versions.find((version) => version.number === selected.number - 1);
+  const prior = baselineVersion(document.versions, selected.number);
   const [version, previous] = await Promise.all([
     db.documentVersion.findUniqueOrThrow({
       where: { id: selected.id },
@@ -47,16 +47,21 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       ...field,
       review: field.review ? publicReview(field.review) : null,
       previous:
-        priorField && !unchangedEvidence(priorField.evidence, field.evidence)
-          ? { ...priorField, review: priorField.review ? publicReview(priorField.review) : null }
+        prior && priorField && !unchangedEvidence(priorField.evidence, field.evidence)
+          ? {
+              ...priorField,
+              versionNumber: prior.number,
+              review: priorField.review ? publicReview(priorField.review) : null,
+            }
           : null,
     };
   });
-  const view = { ...publicVersion(version), values, progress: reviewProgress(version.values) };
+  const view = { ...publicStatus(version), values, progress: reviewProgress(version.values) };
   return Response.json({
     ...document,
-    versions: document.versions.map(publicVersion),
-    currentVersion: current.id === selected.id ? view : publicVersion(current),
+    status: publicStatus(current).status,
+    versions: document.versions.map(publicStatus),
+    currentVersion: current.id === selected.id ? view : publicStatus(current),
     selectedVersion: view,
   });
 }

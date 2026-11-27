@@ -1,4 +1,4 @@
-import { publicVersion } from '@/lib/api-status';
+import { publicStatus } from '@/lib/api-status';
 import { acceptUpload, uploadResponse } from '@/lib/uploads';
 import { db } from '@review/core/db';
 import { reviewProgress } from '@review/core/reviews';
@@ -23,7 +23,7 @@ export async function GET() {
     documents.map((document) => ({
       ...document,
       versions: document.versions.map(({ values, ...version }) => ({
-        ...publicVersion(version),
+        ...publicStatus(version),
         progress: reviewProgress(values),
       })),
     })),

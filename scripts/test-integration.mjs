@@ -48,6 +48,14 @@ const docker = (...args) =>
     options,
   );
 const fixture = await readFile(new URL('../fixtures/documents/invoice-001.pdf', import.meta.url));
+const revisionFixture = await readFile(
+  new URL('../fixtures/documents/invoice-001.v2.pdf', import.meta.url),
+);
+const json = (body) => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
 
 async function waitFor(description, check, seconds = 45) {
   const end = Date.now() + seconds * 1000;
@@ -88,16 +96,35 @@ async function upload(status = 202, path, bytes, type) {
   return api(request.path, request.init, status);
 }
 
-function version(id, status) {
-  return waitFor(`${id} to become ${status}`, async () => {
-    const { currentVersion } = await api(`/documents/${id}`);
-    if (currentVersion.status !== status) {
-      assert.notEqual(currentVersion.status, 'failed', currentVersion.failure);
-      return false;
-    }
-    return currentVersion;
-  });
+function version(id, status, seconds) {
+  return waitFor(
+    `${id} to become ${status}`,
+    async () => {
+      const { currentVersion } = await api(`/documents/${id}`);
+      if (currentVersion.status !== status) {
+        assert.notEqual(currentVersion.status, 'failed', currentVersion.failure);
+        return false;
+      }
+      return currentVersion;
+    },
+    seconds,
+  );
 }
+
+const sql = (...args) =>
+  docker(
+    'exec',
+    '-T',
+    'postgres',
+    'psql',
+    '-v',
+    'ON_ERROR_STOP=1',
+    '-U',
+    'review',
+    '-d',
+    'review',
+    ...args,
+  );
 
 function mockMode(mode) {
   docker(
@@ -163,7 +190,7 @@ try {
     'base64',
   );
   const fromLaterPage = await upload(202, '/documents', multiPage);
-  const multiPageResult = await version(fromLaterPage.documentId, 'extracted');
+  const multiPageResult = await version(fromLaterPage.id, 'extracted');
   assert.equal(
     multiPageResult.values.find((field) => field.field === 'total_amount').value,
     '5230.29',
@@ -199,85 +226,162 @@ try {
     'base64',
   );
   const longPdf = await upload(202, '/documents', tooManyPages);
-  assert.match((await version(longPdf.documentId, 'failed')).failure, /50-page extraction limit/);
+  assert.match((await version(longPdf.id, 'failed')).failure, /50-page extraction limit/);
   console.log('Oversized upload and 51-page extraction limits passed.');
 
   await upload(400, '/documents', fixture, 'unknown');
   await upload(422, '/documents', Buffer.from('invalid bytes'));
   const corrupt = await upload(202, '/documents', Buffer.from('%PDF-unparseable'));
-  assert.ok((await version(corrupt.documentId, 'failed')).failure);
+  assert.ok((await version(corrupt.id, 'failed')).failure);
 
   mockMode('invented-quote');
   const hallucinated = await upload();
-  const gapped = await version(hallucinated.documentId, 'extracted');
+  const gapped = await version(hallucinated.id, 'extracted');
   assert.match(gapped.values.find((field) => field.field === 'due_date').gapReason, /verbatim/);
   assert.equal(gapped.values.find((field) => field.field === 'due_date').value, null);
 
   mockMode('error');
   const retry = await upload();
-  assert.ok((await version(retry.documentId, 'failed')).failure);
+  assert.ok((await version(retry.id, 'failed')).failure);
   mockMode('normal');
-  await api(`/documents/${retry.documentId}/retry`, { method: 'POST' }, 202);
-  assert.equal((await version(retry.documentId, 'extracted')).values.length, 5);
+  await api(`/documents/${retry.id}/retry`, { method: 'POST' }, 202);
+  assert.equal((await version(retry.id, 'extracted')).values.length, 5);
   console.log(
     'Invalid upload, parsing failure, invented evidence, and provider failure/retry passed.',
   );
+
+  const early = await api(
+    '/api/upload-intents',
+    json({ type: 'invoice', filename: 'early.pdf', size: fixture.length }),
+    201,
+  );
+  assert.match(
+    (await api('/documents', json({ uploadId: early.uploadId }), 409)).error,
+    /Upload the PDF/,
+  );
+  const reported = await api(
+    '/api/upload-intents',
+    json({ type: 'invoice', filename: 'reported.pdf' }),
+    201,
+  );
+  await api(
+    `/api/upload-intents/${reported.uploadId}/failure`,
+    json({ reason: 'Network error during transfer.' }),
+  );
+  await api('/documents', json({ uploadId: reported.uploadId }), 410);
+  const expiring = await api(
+    '/api/upload-intents',
+    json({ type: 'invoice', filename: 'expiring.pdf' }),
+    201,
+  );
+  sql(
+    '-c',
+    `UPDATE "UploadDocument" SET "expiresAt" = now() - interval '1 minute' WHERE id = '${expiring.uploadId}'`,
+  );
+  const failedUploads = await waitFor('the expired upload to fail', async () => {
+    const uploads = await api('/api/upload-intents');
+    return uploads.some((item) => item.id === expiring.uploadId && item.status === 'failed')
+      ? uploads
+      : false;
+  });
+  const failure = (id) => failedUploads.find((item) => item.id === id)?.failure;
+  assert.match(failure(early.uploadId), /Upload the PDF/);
+  assert.equal(failure(reported.uploadId), 'Network error during transfer.');
+  assert.match(failure(expiring.uploadId), /expired/);
+  assert.ok(failedUploads.some((item) => item.failure === 'The file has no PDF header.'));
+  assert.equal(
+    sql(
+      '-Atc',
+      `SELECT count(*) FROM "DocumentVersion" WHERE "uploadIntentId" IN ('${early.uploadId}', '${reported.uploadId}', '${expiring.uploadId}')`,
+    ).trim(),
+    '0',
+  );
+  const leaseBefore = await api('/documents/doc-lease-001');
+  await upload(422, '/documents/doc-lease-001/versions', Buffer.from('not a pdf'));
+  const leaseAfter = await api('/documents/doc-lease-001');
+  assert.equal(leaseAfter.currentVersion.id, leaseBefore.currentVersion.id);
+  assert.equal(leaseAfter.versions.length, leaseBefore.versions.length);
+  const [revisionUpload] = await api('/api/upload-intents?documentId=doc-lease-001');
+  assert.equal(revisionUpload.status, 'failed');
+  assert.match(revisionUpload.failure, /PDF header/);
+  await api(`/api/upload-intents/${reported.uploadId}/dismiss`, json({}));
+  assert.equal(
+    (await api('/api/upload-intents')).some((item) => item.id === reported.uploadId),
+    false,
+  );
+  console.log(
+    'Failed, reported, expired, and dismissed uploads were tracked without new versions.',
+  );
+
+  const carried = await upload();
+  for (const field of (await version(carried.id, 'extracted')).values) {
+    await api(
+      `/values/${field.id}/review`,
+      json(
+        field.field === 'vendor_name'
+          ? { decision: 'correct', value: 'Meridian Office Supplies LLC' }
+          : { decision: 'approve' },
+      ),
+    );
+  }
+  mockMode('error');
+  await upload(202, `/documents/${carried.id}/versions`, revisionFixture);
+  await version(carried.id, 'failed');
+  mockMode('normal');
+  await upload(202, `/documents/${carried.id}/versions`, revisionFixture);
+  const third = await version(carried.id, 'extracted');
+  assert.equal(third.number, 3);
+  assert.deepEqual(third.progress, { pending: 2, approved: 0, corrected: 0, carriedOver: 3 });
+  assert.deepEqual(
+    third.values
+      .filter((field) => field.previous)
+      .map((field) => [field.field, field.previous.versionNumber])
+      .sort(),
+    [
+      ['due_date', 1],
+      ['total_amount', 1],
+    ],
+  );
+  console.log('A revision after a failed version carried reviews from the last extracted one.');
 
   const reviewed = (await api('/documents')).find((doc) => doc.versions[0].number === 2);
   const progressPath = `/documents/${reviewed.id}/progress`;
   const progress = await api(progressPath);
   const reviewedPath = `/documents/${reviewed.id}`;
   const reviewedSnapshot = await api(reviewedPath);
-  const failedPath = `/documents/${corrupt.documentId}`;
+  const failedPath = `/documents/${corrupt.id}`;
   const failedSnapshot = await api(failedPath);
   mockMode('slow');
   // The API helper times out in 10 seconds, while the provider deliberately waits 12.
   const interrupted = await upload();
   assert.equal(interrupted.status, 'queued');
-  await version(interrupted.documentId, 'extracting');
-  await upload(409, `/documents/${interrupted.documentId}/versions`);
+  await version(interrupted.id, 'extracting');
+  await upload(409, `/documents/${interrupted.id}/versions`);
   docker('kill', '-s', 'SIGKILL', 'worker');
   assert.match(docker('exec', '-T', 'redis', 'redis-cli', 'FLUSHALL'), /OK/);
   assert.deepEqual(await api(progressPath), progress);
-  assert.match(interrupted.id, /^[a-f0-9-]{36}$/);
-  const sql = (...args) =>
-    docker(
-      'exec',
-      '-T',
-      'postgres',
-      'psql',
-      '-v',
-      'ON_ERROR_STOP=1',
-      '-U',
-      'review',
-      '-d',
-      'review',
-      ...args,
-    );
-  sql(
-    '-c',
-    `UPDATE "DocumentVersion" SET "leaseUntil" = now() - interval '1 second' WHERE id = '${interrupted.id}'`,
-  );
+  assert.match(interrupted.currentVersion.id, /^[a-f0-9-]{36}$/);
   docker('stop');
   docker('up', '-d', '--no-build');
   await waitForWeb();
   assert.deepEqual(await api(progressPath), progress);
   assert.deepEqual(await api(reviewedPath), reviewedSnapshot);
   assert.deepEqual(await api(failedPath), failedSnapshot);
-  const recovered = await version(interrupted.documentId, 'extracted');
+  // The killed worker's 30-second lease expires, then the reconciler requeues the version.
+  const recovered = await version(interrupted.id, 'extracted', 90);
   assert.equal(recovered.values.length, 5);
   assert.equal(new Set(recovered.values.map((field) => field.field)).size, 5);
   assert.equal(
     sql(
       '-Atc',
-      `SELECT count(*) FROM "ExtractionAttempt" WHERE "versionId" = '${interrupted.id}'`,
+      `SELECT count(*) FROM "ExtractionAttempt" WHERE "versionId" = '${interrupted.currentVersion.id}'`,
     ).trim(),
     '2',
   );
   assert.equal(
     sql(
       '-Atc',
-      `SELECT count(*) FROM "ExtractionAttempt" WHERE "versionId" = '${interrupted.id}' AND "prompt" IS NOT NULL AND "response" IS NOT NULL AND "finishedAt" IS NOT NULL`,
+      `SELECT count(*) FROM "ExtractionAttempt" WHERE "versionId" = '${interrupted.currentVersion.id}' AND "prompt" IS NOT NULL AND "response" IS NOT NULL AND "finishedAt" IS NOT NULL`,
     ).trim(),
     '1',
   );
@@ -300,7 +404,7 @@ try {
      try {
        await events.waitUntilReady();
        const jobs = await Promise.all(['duplicate-one','duplicate-two'].map(jobId =>
-         queue.add('extract', { versionId: '${interrupted.id}' }, { jobId })));
+         queue.add('extract', { versionId: '${interrupted.currentVersion.id}' }, { jobId })));
        await Promise.all(jobs.map(job => job.waitUntilFinished(events, 10000)));
      } finally {
        await events.close();
@@ -310,17 +414,34 @@ try {
   assert.equal(
     sql(
       '-Atc',
-      `SELECT count(*) FROM "ExtractionAttempt" WHERE "versionId" = '${interrupted.id}'`,
+      `SELECT count(*) FROM "ExtractionAttempt" WHERE "versionId" = '${interrupted.currentVersion.id}'`,
     ).trim(),
     '2',
   );
-  assert.deepEqual((await version(interrupted.documentId, 'extracted')).values, recovered.values);
+  assert.deepEqual((await version(interrupted.id, 'extracted')).values, recovered.values);
+
+  mockMode('slow');
+  const stopped = await upload();
+  await version(stopped.id, 'extracting');
+  docker('stop', 'worker');
+  assert.equal((await api(`/documents/${stopped.id}`)).status, 'queued');
+  assert.match(
+    sql(
+      '-Atc',
+      `SELECT failure FROM "ExtractionAttempt" WHERE "versionId" = '${stopped.currentVersion.id}'`,
+    ),
+    /Worker stopped; extraction requeued/,
+  );
+  mockMode('normal');
+  docker('start', 'worker');
+  assert.equal((await version(stopped.id, 'extracted')).values.length, 5);
+  console.log('A stopped worker requeued its version at once and the next worker completed it.');
 
   docker('stop', 'redis');
   const missed = await upload();
-  assert.equal((await api(`/documents/${missed.documentId}`)).currentVersion.status, 'queued');
+  assert.equal((await api(`/documents/${missed.id}`)).currentVersion.status, 'queued');
   docker('start', 'redis');
-  assert.equal((await version(missed.documentId, 'extracted')).values.length, 5);
+  assert.equal((await version(missed.id, 'extracted')).values.length, 5);
 
   docker('restart', 'bucket');
   await waitFor('PDF storage after restart', async () => {
@@ -334,6 +455,7 @@ try {
   );
   if (process.argv.includes('--browser')) {
     const { reviewInBrowser } = await import('./browser-review.mjs');
+    mockMode('brief');
     await reviewInBrowser(base);
   }
 } catch (error) {

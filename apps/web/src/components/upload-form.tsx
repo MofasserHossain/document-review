@@ -5,63 +5,35 @@ import { useId, useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { SelectField } from '@/components/ui/select';
-import { request } from '@/lib/review-client';
 import { maxPdfBytes, maxPdfPages } from '@review/core/pdf-limits';
 
+// Chooses the PDF and hands it off. Transfer and verification progress appear on the page.
 export function UploadForm({
   documentId,
   disabled,
-  onUploaded,
+  onStart,
 }: {
   documentId?: string;
   disabled?: boolean;
-  onUploaded: (documentId: string) => void;
+  onStart: (file: File, type: string) => void;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [documentType, setDocumentType] = useState('invoice');
   const [filename, setFilename] = useState('');
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  async function upload(event: FormEvent<HTMLFormElement>) {
+  function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    const data = new FormData(form);
-    const file = data.get('file');
+    const file = new FormData(form).get('file');
     if (!(file instanceof File) || !file.size || file.size > maxPdfBytes) {
       setError('Choose a PDF of up to 10 MiB.');
       return;
     }
-    setBusy(true);
-    setError('');
-    try {
-      const intent = await request<{ uploadId: string; url: string }>('/api/upload-intents', {
-        type: documentId ? undefined : documentType,
-        filename: file.name,
-        size: file.size,
-        documentId,
-      });
-      const response = await fetch(intent.url, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/pdf' },
-        body: file,
-      });
-      if (!response.ok) {
-        throw new Error('The PDF upload failed.');
-      }
-      const result = await request<{ documentId: string }>(
-        documentId ? `/api/documents/${documentId}/versions` : '/api/documents',
-        { uploadId: intent.uploadId },
-      );
-      form.reset();
-      setOpen(false);
-      onUploaded(result.documentId);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'The upload failed.');
-    } finally {
-      setBusy(false);
-    }
+    onStart(file, documentType);
+    form.reset();
+    setOpen(false);
   }
 
   const title = documentId ? 'Upload revision' : 'Upload PDF';
@@ -69,12 +41,10 @@ export function UploadForm({
     <Dialog.Root
       open={open}
       onOpenChange={(next) => {
-        if (!busy) {
-          setOpen(next);
-          setFilename('');
-          setDocumentType('invoice');
-          setError('');
-        }
+        setOpen(next);
+        setFilename('');
+        setDocumentType('invoice');
+        setError('');
       }}
     >
       <Dialog.Trigger asChild>
@@ -135,11 +105,11 @@ export function UploadForm({
             )}
             <div className="flex justify-end gap-2 border-t pt-4">
               <Dialog.Close asChild>
-                <Button type="button" variant="outline" disabled={busy}>
+                <Button type="button" variant="outline">
                   Cancel
                 </Button>
               </Dialog.Close>
-              <Button disabled={busy || disabled}>{busy ? 'Uploading…' : title}</Button>
+              <Button disabled={disabled}>{title}</Button>
             </div>
           </form>
         </Dialog.Content>

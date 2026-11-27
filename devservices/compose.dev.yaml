@@ -8,7 +8,7 @@ services:
       - ./apps/web/src:/app/apps/web/src
       - ./packages/core/src:/app/packages/core/src
   worker:
-    command: pnpm --filter @review/worker dev
+    command: ["node", "--watch", "src/main.ts"]
     volumes:
       - ./apps/worker/src:/app/apps/worker/src
       - ./packages/core/src:/app/packages/core/src

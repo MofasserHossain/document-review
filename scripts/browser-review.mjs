@@ -16,6 +16,23 @@ export async function reviewInBrowser(base) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     await page.goto(base);
     await page.getByRole('table', { name: 'Uploaded documents' }).waitFor();
+
+    await page.getByRole('button', { name: 'Upload PDF' }).click();
+    const rejected = page.getByRole('dialog', { name: 'Upload PDF' });
+    await rejected.getByLabel('PDF file').setInputFiles({
+      name: 'not-a-pdf.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('not a pdf'),
+    });
+    await rejected.getByRole('button', { name: 'Upload PDF' }).click();
+    const failedCard = page
+      .getByRole('list', { name: 'Uploads' })
+      .getByRole('listitem')
+      .filter({ hasText: 'not-a-pdf.pdf' });
+    await failedCard.getByText('Upload failed: The file has no PDF header.').waitFor();
+    await failedCard.getByRole('button', { name: 'Dismiss' }).click();
+    await failedCard.waitFor({ state: 'detached' });
+
     await page.getByRole('button', { name: 'Upload PDF' }).click();
     const upload = page.getByRole('dialog', { name: 'Upload PDF' });
     await upload.getByRole('combobox', { name: 'Document type' }).click();
@@ -27,7 +44,8 @@ export async function reviewInBrowser(base) {
     await upload.getByText('invoice-001.pdf', { exact: true }).waitFor();
     await upload.getByRole('button', { name: 'Upload PDF' }).click();
     await page.waitForURL('**/review/*');
-    await page.getByText('5 pending', { exact: false }).waitFor();
+    await page.getByText(/^(Queued|Extracting)$/).waitFor();
+    await page.getByText('In review · 5 pending', { exact: true }).waitFor();
     await page.getByTitle('Source PDF version 1').waitFor();
 
     const fields = page.getByRole('article');
@@ -58,11 +76,20 @@ export async function reviewInBrowser(base) {
     await page.getByTitle('Source PDF version 2').waitFor();
     await fields
       .filter({ hasText: 'Due Date' })
-      .getByText(/Previous: 2025-10-14.*approved/i)
+      .getByText(/Previous \(v1\): 2025-10-14.*approved/i)
       .waitFor();
+    await page.getByText('In review · 2 pending', { exact: true }).waitFor();
+    for (const name of ['Due Date', 'Total Amount']) {
+      const changed = fields.filter({ hasText: name });
+      await changed.getByRole('button', { name: 'Approve', exact: true }).click();
+      await changed.getByText(/^approved$/i).waitFor();
+    }
+    await page.getByText('Review complete', { exact: true }).waitFor();
     await page.getByRole('combobox', { name: 'Version' }).click();
     await page.getByRole('option', { name: 'Version 1', exact: true }).click();
     await page.getByTitle('Source PDF version 1').waitFor();
+    await page.getByText(/Version 1 is read-only/).waitFor();
+    assert.equal(await page.getByRole('button', { name: /^(Approve|Correct)$/ }).count(), 0);
     await page.getByRole('link', { name: 'All documents' }).click();
     await page.getByRole('table', { name: 'Uploaded documents' }).waitFor();
     await page.getByRole('link', { name: /Market report excerpt/i }).click();
@@ -70,7 +97,7 @@ export async function reviewInBrowser(base) {
     await gap.getByText('Gap', { exact: true }).waitFor();
     await gap.getByText('Field omitted by the deterministic test model.').waitFor();
     console.log(
-      'Chromium passed upload dialog, review, correction, v2 carry-over, history, visible gaps, and PDF preview.',
+      'Chromium passed upload cards, extraction states, review, correction, v2 carry-over to Review complete, read-only history, visible gaps, and PDF preview.',
     );
   } finally {
     await browser.close();

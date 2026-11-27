@@ -25,9 +25,24 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (note && note.length > 2000) {
       throw new UploadError(400, 'The note is too long.');
     }
-    const field = await db.extractedField.findUnique({ where: { id } });
+    const field = await db.extractedField.findUnique({
+      where: { id },
+      include: { version: { select: { documentId: true, number: true } } },
+    });
     if (!field) {
       throw new UploadError(404, 'Field not found.');
+    }
+    // A newer version owns the review work; earlier reviews stay as the history it carried from.
+    const newer = await db.documentVersion.findFirst({
+      where: { documentId: field.version.documentId, number: { gt: field.version.number } },
+      orderBy: { number: 'desc' },
+      select: { number: true },
+    });
+    if (newer) {
+      throw new UploadError(
+        409,
+        `Version ${field.version.number} has been superseded by version ${newer.number}. Review the current version.`,
+      );
     }
     if (body.decision === 'approve' && field.value === null) {
       throw new UploadError(400, 'Enter a correction for a missing field.');

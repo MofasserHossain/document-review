@@ -9,3 +9,4 @@ COPY packages/core/package.json ./packages/core/
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm --filter @review/core build
+RUN pnpm --filter @review/web build
