@@ -110,6 +110,26 @@ test('a stopped worker requeues its version at once and the next worker complete
   expect((await settled(stopped.id, 'extracted')).values).toHaveLength(5);
 });
 
+// The brief's own check. Compose restarts every service at once, so the worker's hand-back can lose
+// the race with Postgres's shutdown. The 30-second lease then requeues the version instead.
+test('docker compose restart mid-extraction completes the version once', async () => {
+  mockMode('slow');
+  const interrupted = await upload(sampleBytes('invoice-001.pdf'));
+  await settled(interrupted.id, 'extracting');
+  docker('restart');
+  await waitForWeb();
+  const recovered = await settled(interrupted.id, 'extracted', 90);
+  expect(new Set(recovered.values.map((field) => field.field)).size).toBe(5);
+  const outcomes = sql(
+    `SELECT coalesce(failure, 'published') FROM "ExtractionAttempt" WHERE "versionId" = '${interrupted.currentVersion.id}' ORDER BY "startedAt"`,
+  ).split('\n');
+  expect(outcomes.length).toBeGreaterThan(1);
+  expect(outcomes.at(-1)).toBe('published');
+  for (const outcome of outcomes.slice(0, -1)) {
+    expect(outcome).toMatch(/^Worker (stopped; extraction requeued|claim expired)\.$/);
+  }
+});
+
 test('accepts uploads while Redis is down and extracts them once it returns', async () => {
   docker('stop', 'redis');
   const missed = await (async () => {

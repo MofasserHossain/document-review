@@ -2,7 +2,7 @@
 {
   "schema_version": 1,
   "id": "05-audit-fixes",
-  "status": "in-progress",
+  "status": "review",
   "execution": "afk",
   "review": "human",
   "blocked_by": []
@@ -91,3 +91,19 @@ End-to-end reorganization on 2026-11-27, at the user's request and following the
 - Global setup starts the isolated stack, and global teardown removes it. Six spec files group 19 named tests by area. `live/` holds the real-model smoke test.
 - The deterministic model moved to `apps/web/e2e/mock-model.mjs`. `pnpm test:e2e`, `pnpm test:integration` and `pnpm test:smoke` run the suite through Turbo and the web package.
 - `pnpm test:e2e` passed 19 of 19 in 4.4 minutes, and teardown left no containers or images.
+
+Live walkthrough after the authorized reset, on 2026-11-27 (details in [upload-review-states issue 04](../../upload-review-states/issues/04-verify-clean-database.md)):
+
+- Every fixture and the README flow passed with Groq.
+- `FLUSHALL` with a restart changed nothing.
+- `docker compose restart` mid-extraction showed a gap between the README and the behavior.
+  - Compose restarts every service at the same moment. Postgres was already down when the stopping worker tried to hand its version back, so the hand-back was never written.
+  - The 30-second lease recovered the version, which published 33 seconds after upload, with no duplicate values.
+  - This meets the brief, which asks that the version completes or is retryable and is never stuck. The README had said a SIGTERM always requeues at once.
+
+Changes from this finding:
+
+- The README now separates the two cases. A worker stopped on its own hands back at once. A full `docker compose restart` or a killed worker relies on the lease.
+- A recovery test now runs a literal `docker compose restart` mid-extraction. It accepts either outcome, and requires one published attempt and five distinct fields.
+- Retrying the hand-back until Postgres returns, and logging a failed hand-back, is listed under "Cut and next".
+- `pnpm --filter @review/web e2e:test --grep recovery` passed 6 of 6 in 1.8 minutes, including the new test, and teardown left no containers or images. Lint, typings, Knip and the format check passed.

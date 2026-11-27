@@ -56,7 +56,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
 - **Claim:** a worker moves a version from `queued` to `extracting` in one conditional update and records an attempt. It holds a 30-second lease and renews it every 10 seconds. A second delivery of the same job finds nothing to claim.
 - **Publish:** fields, carried reviews and the `extracted` status commit in one transaction, and only while the attempt still owns the version. A stale attempt may finish its work, but it can't publish.
 - **Failure:** a parsing or model error stores `failed` with its reason, and Retry queues the same version again. Rate limits and provider server errors are retried three times before that.
-- **Restart:** a worker stopped with SIGTERM aborts its model call and returns the version to `queued` at once. A killed worker's lease expires within 30 seconds, and the reconciler requeues the version. An attempt that runs longer than three minutes fails.
+- **Restart:** stopping the worker alone sends SIGTERM. The worker aborts its model call and returns the version to `queued` at once. `docker compose restart` stops Postgres at the same moment, so that hand-back usually can't be written, and a killed worker can't write it at all. In both cases the 30-second lease expires and the reconciler requeues the version. In a live check, an invoice interrupted by `docker compose restart` was extracted 33 seconds after upload. An attempt that runs longer than three minutes fails.
 - **Redis loss:** after a flush or an outage, the next pass re-enqueues queued versions from Postgres. Extracted values, reviews and visible failures are unaffected.
 
 ## Decisions
@@ -79,7 +79,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
 - `pnpm verify` runs lint, typings, Knip, formatting, unit tests and the build as separate checks. Lint and typings also cover the end-to-end suite.
 - `pnpm test:e2e` runs the Playwright suite in `apps/web/e2e` through Turbo, and needs no provider key.
   - Global setup builds a uniquely named Compose project on free local ports, with real Postgres, Redis and S3-compatible storage and a deterministic model, then waits for the seeded samples. Global teardown removes the project, its volumes and its image.
-  - The 19 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
+  - The 20 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
 
   | File | Covers |
   |---|---|
@@ -87,7 +87,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
   | `uploads.spec.ts` | Signed and multipart uploads, upload limits, and failed, expired and dismissed uploads |
   | `extraction.spec.ts` | Evidence on a later page, the page limit, unparseable PDFs, invented quotes, and provider failure and retry |
   | `revisions.spec.ts` | v2 carry-over, carry-over after a failed revision, 409 during extraction, read-only history |
-  | `recovery.spec.ts` | A worker kill with a Redis flush and full restart, duplicate jobs, a worker stop, a Redis outage and a bucket restart |
+  | `recovery.spec.ts` | A worker kill with a Redis flush and full restart, `docker compose restart` mid-extraction, duplicate jobs, a worker stop, a Redis outage and a bucket restart |
   | `review-ui.spec.ts` | A Chromium walkthrough of upload cards, review, revision, history and gaps, tagged `@browser` |
 
 - `pnpm test:integration` runs the same suite without the `@browser` walkthrough.
@@ -103,6 +103,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
 - Give the model a per-field structured-output schema, so the provider enforces each value's type.
 - Clean up a staged file that is replaced after finalization, and a stored PDF whose upload transaction failed.
 - Keep a history of review decisions. Today a new decision replaces the previous one on the same field.
+- On shutdown, retry the hand-back until Postgres returns, and log it when the hand-back fails. Then `docker compose restart` would requeue interrupted work in seconds instead of after the lease. Today a failed hand-back is silent.
 
 ## At 10,000 documents
 
