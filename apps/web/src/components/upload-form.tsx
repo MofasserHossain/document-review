@@ -7,22 +7,24 @@ import { Controller, useForm, useWatch } from 'react-hook-form';
 
 import { Button } from '@/components/ui/button';
 import { SelectField } from '@/components/ui/select';
-import { uploadFormSchema, type DocumentType } from '@/lib/schemas';
+import { useUploadsContext } from '@/context/uploads-context';
+import { uploadFormSchema } from '@/lib/schemas';
+import { useExtractionConfig } from '@/queries/upload-intents';
 import { maxPdfPages } from '@review/core/pdf-limits';
 
 const errorClass = 'text-sm text-red-700';
 
-// Chooses the PDF and hands it off. Transfer and verification progress appear on the page.
-// A revision keeps its document's type, so its form hides the type and the API ignores it.
-export function UploadForm({
-  documentId,
-  disabled,
-  onStart,
-}: {
-  documentId?: string;
-  disabled?: boolean;
-  onStart: (file: File, type: DocumentType) => void;
-}) {
+// Chooses the PDF and starts the page's upload. Transfer and verification progress appear on the
+// upload cards. A revision keeps its document's type, so its form hides the type and the API
+// ignores it.
+export function UploadForm({ disabled }: { disabled?: boolean }) {
+  const { documentId, start } = useUploadsContext();
+  const config = useExtractionConfig();
+  const configId = useId();
+  const configError = config.error
+    ? 'Could not check OpenAI configuration. Reload the page to try again.'
+    : config.data?.error;
+  const uploadDisabled = disabled || !config.data || Boolean(configError);
   const typeId = useId();
   const typeErrorId = useId();
   const fileErrorId = useId();
@@ -36,6 +38,24 @@ export function UploadForm({
   const file = useWatch({ control, name: 'file' });
 
   const title = documentId ? 'Upload revision' : 'Upload PDF';
+  if (config.isPending || configError) {
+    return (
+      <div className="space-y-2">
+        <Button disabled aria-describedby={configId}>
+          {title}
+        </Button>
+        {configError ? (
+          <p id={configId} role="alert" className={errorClass}>
+            {configError}
+          </p>
+        ) : (
+          <output id={configId} className="block text-sm text-muted-foreground">
+            Checking OpenAI configuration…
+          </output>
+        )}
+      </div>
+    );
+  }
   return (
     <Dialog.Root
       open={open}
@@ -45,7 +65,7 @@ export function UploadForm({
       }}
     >
       <Dialog.Trigger asChild>
-        <Button variant={documentId ? 'outline' : 'default'} disabled={disabled}>
+        <Button variant={documentId ? 'outline' : 'default'} disabled={uploadDisabled}>
           {title}
         </Button>
       </Dialog.Trigger>
@@ -63,7 +83,10 @@ export function UploadForm({
             className="space-y-4"
             onSubmit={(event) =>
               void handleSubmit((upload) => {
-                onStart(upload.file, upload.type);
+                if (uploadDisabled) {
+                  return;
+                }
+                void start(upload.file, upload.type);
                 setOpen(false);
                 reset();
               })(event)
@@ -136,7 +159,7 @@ export function UploadForm({
                   Cancel
                 </Button>
               </Dialog.Close>
-              <Button disabled={disabled}>{title}</Button>
+              <Button disabled={uploadDisabled}>{title}</Button>
             </div>
           </form>
         </Dialog.Content>

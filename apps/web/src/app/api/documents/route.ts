@@ -1,13 +1,27 @@
-import { respond } from '@/lib/api-route';
+import { parseInput, readQuery, respond } from '@/lib/api-route';
 import { publicStatus } from '@/lib/api-status';
+import { documentListQuery } from '@/lib/schemas';
 import { acceptUpload } from '@/lib/uploads';
 import { db } from '@review/core/db';
 import { reviewProgress } from '@review/core/reviews';
 
-// No input to validate, but `respond` still gives a failure the API's JSON error shape.
-export function GET() {
+export function GET(request: Request) {
   return respond(async () => {
+    const { view } = parseInput(documentListQuery, readQuery(request));
     const documents = await db.document.findMany({
+      // The upload area owns newly uploaded documents until their first extraction settles.
+      where:
+        view === 'review'
+          ? {
+              versions: {
+                none: {
+                  number: 1,
+                  uploadIntentId: { not: null },
+                  status: { in: ['QUEUED', 'EXTRACTING'] },
+                },
+              },
+            }
+          : undefined,
       orderBy: { createdAt: 'desc' },
       include: {
         versions: {

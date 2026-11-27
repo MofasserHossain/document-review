@@ -7,6 +7,9 @@ services:
     depends_on:
       setup:
         condition: service_completed_successfully
+  web:
+    environment:
+      EXTRACTION_CONFIGURED: "${E2E_EXTRACTION_CONFIGURED:-1}"
   worker:
     environment:
       OPENAI_API_KEY: local-test-only

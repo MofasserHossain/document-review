@@ -10,7 +10,7 @@ A local PDF extraction and review app for invoices, leases and market reports. A
 4. Open the invoice. Its five fields sit beside the PDF, each with its source quote. Approve or correct all five.
 5. Use **Upload revision** to upload `fixtures/documents/invoice-001.v2.pdf`. Three reviews carry over. The due date and total return to pending, with their version 1 values and reviews shown beside them.
 
-Without a key, extraction fails with a retryable message. Uploads over 10 MiB are rejected. The worker sends all pages of a text-layer PDF in one request, up to 50 pages, 1 MiB of text and 15 seconds of parsing. A PDF beyond these limits, or with no readable text, fails with a specific message.
+Without a key, the app blocks new uploads and extraction retries and shows setup instructions. Queued extraction waits for the worker. After setting the key in `.env`, run `docker compose up -d web worker` and reload the page. Uploads over 10 MiB are rejected. The worker sends all pages of a text-layer PDF in one request, up to 50 pages, 1 MiB of text and 15 seconds of parsing. A PDF beyond these limits, or with no readable text, fails with a specific message.
 
 To reset local data, run `docker compose down -v`. It deletes the `take-home-assignment_postgres` and `take-home-assignment_bucket` volumes: every document, version, review, extraction attempt, upload record and stored PDF. The next `docker compose up` migrates an empty database and seeds the three samples again. Migrations are additive, so an existing database upgrades in place without a reset.
 
@@ -35,6 +35,13 @@ The launcher prints the URL. It prefers port 3000 for the app and 9000 for the b
 | `apps/worker` | BullMQ worker that claims a version, parses it with Poppler, calls the model, validates the result and publishes it |
 | `packages/core` | Prisma 7 client and migrations, S3 storage, evidence matching and review rules |
 | `packages/tsconfigs`, `packages/oxlint-configs` | Shared compiler and lint settings |
+
+Inside `apps/web/src`:
+
+- `app/` holds the pages, which are Server Components, and the route handlers.
+- `components/` holds the UI.
+- `queries/` holds the TanStack Query hooks for each API resource.
+- `hooks/` holds the other hooks, `context/` the providers, and `lib/` plain helpers and server modules.
 
 The web app and the worker are separate processes. A slow or failing model never blocks an upload or a review, and the worker can restart on its own. The rules both sides must agree on (how evidence is matched, when a review carries over and how progress is counted) live once in `packages/core`. Turborepo runs build, lint, typings and tests for each package. The core build generates the Prisma client the other tasks depend on.
 
@@ -64,7 +71,9 @@ Postgres is the system of record. An accepted upload commits its version as `que
 | Decision | Choice | Why |
 |---|---|---|
 | API framework | Next.js route handlers | One deployable serves the UI and API from the same origin. The separate worker carries the slow, failure-prone work. |
-| Status updates | Poll every 2 seconds, only while an extraction or upload is in progress | Extraction takes seconds, and few reviewers watch one page. Polling stops when idle and needs no extra infrastructure. |
+| Status updates | On the home page, poll the upload list every 4 seconds while an upload or its extraction is active. On a review page, poll its document every 2 seconds while extraction is active. Polling pauses in hidden tabs. A failed load keeps the last data on screen and retries every 3 seconds unless it was a 4xx. | Extraction takes seconds, and few reviewers watch one page. Polling stops when idle and needs no extra infrastructure. A database outage clears on its own, and a missing document isn't requested again. |
+| Client data | Pages are Server Components, and the review page reads only the document's title on the server. Lists, statuses, fields and uploads load through TanStack Query hooks in client components. Every write refetches instead of updating optimistically. | Static markup ships no JavaScript, and a title never changes. Everything that changes during extraction and review shares one cached query per resource. The server computes progress and carry-over, so the browser never repeats those rules. |
+| Upload flow | Uploads stay above the document table with a filename and spinner through extraction. When extraction succeeds or fails, the table refreshes to show the document. An accepted revision becomes the version shown. The uploads provider in the root layout keeps an upload going when the reviewer changes pages. | The reviewer decides where to go next and can track pending uploads separately. |
 | Corrections | A review sits beside the model's value | Reviewers and audits can see both. The effective value is `reviewedValue`, falling back to `value`. |
 | Correction format | Checked against the field's type, then stored in the same form as an extracted value | `$1,985.00` becomes `1985.00` and `4.2%` becomes `4.2`, so a corrected value compares and exports like an extracted one. An impossible date or a non-numeric amount is rejected with a message for that type. |
 | Request validation | Zod schemas in `apps/web/src/lib/schemas.ts`, shared by every route handler and by the React Hook Form forms | One definition describes what the API accepts, and the browser shows the error the server would return before anything is sent. Malformed input returns 400 and names each failing field. Limit and state errors keep 404, 409, 410, 413 and 422. |
@@ -81,7 +90,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
 - `pnpm verify` runs lint, typings, Knip, formatting, unit tests and the build as separate checks. Lint and typings also cover the end-to-end suite.
 - `pnpm test:e2e` runs the Playwright suite in `apps/web/e2e` through Turbo, and needs no provider key.
   - Global setup builds a uniquely named Compose project on free local ports, with real Postgres, Redis and S3-compatible storage and a deterministic model, then waits for the seeded samples. Global teardown removes the project, its volumes and its image.
-  - The 25 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
+  - The 36 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
 
   | File | Covers |
   |---|---|
@@ -91,7 +100,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
   | `revisions.spec.ts` | v2 carry-over, carry-over after a failed revision, a corrected gap returning to pending, two simultaneous revisions, 409 during extraction, read-only history |
   | `recovery.spec.ts` | A worker kill with a Redis flush and full restart, `docker compose restart` mid-extraction, duplicate jobs, a worker stop, a Redis outage, a Postgres outage and a bucket restart |
   | `validation.spec.ts` | Malformed IDs, queries and bodies, and corrections checked and stored by field type |
-  | `review-ui.spec.ts` | A Chromium walkthrough of form validation, upload cards, review, revision, history and gaps, tagged `@browser` |
+  | `review-ui.spec.ts` | The server-rendered review title. Chromium checks tagged `@browser`: a walkthrough of form validation, upload cards, review, revision, history and gaps; the 404 and error pages; polling that stops when idle and pauses in a hidden tab; missing OpenAI configuration; loading and recovery for the upload list; recovery after a failed review load; `?version=` across a reload; field cards that save on their own; and an upload from another window that stays above the table until extraction finishes |
 
 - `pnpm test:integration` runs the same suite without the `@browser` walkthrough.
   - To run one area, use `pnpm --filter @review/web e2e:test --grep recovery`.
@@ -102,6 +111,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
 ## Cut and next
 
 - OCR for scanned PDFs, quote highlighting inside the PDF, automatic document classification and cloud deployment are out of scope. The split view uses the browser's PDF viewer, with a link to open the file.
+- Prefetch the document list and detail on the server and hand them to TanStack Query with `HydrationBoundary`, so the first paint has data. The route handlers' Prisma queries would move into shared server functions.
 - Give the model a per-field structured-output schema, so the provider enforces each value's type.
 - Move the document and field type definitions into `packages/core`. Today the web schemas and the worker's extraction schema each declare them.
 - Clean up a staged file that is replaced after finalization, and a stored PDF whose upload transaction failed.
