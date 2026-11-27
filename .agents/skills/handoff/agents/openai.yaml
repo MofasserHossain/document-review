@@ -1,0 +1,4 @@
+interface:
+  display_name: "Handoff"
+  short_description: "Write up work so another session can continue"
+  default_prompt: "Use $handoff to write a continuation record for this work."

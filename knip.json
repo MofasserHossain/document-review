@@ -1,0 +1,20 @@
+{
+  "ignoreExportsUsedInFile": true,
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/mock-model.mjs"],
+      "project": ["scripts/*.mjs"]
+    },
+    "apps/web": {
+      "ignoreDependencies": ["shadcn"]
+    },
+    "apps/worker": {
+      "entry": ["src/**/*.test.ts"],
+      "project": ["src/**/*.ts"]
+    },
+    "packages/core": {
+      "entry": ["src/**/*.test.ts"],
+      "ignoreDependencies": ["@prisma/client"]
+    }
+  }
+}

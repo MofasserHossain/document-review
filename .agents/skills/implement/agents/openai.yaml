@@ -1,0 +1,4 @@
+interface:
+  display_name: "Implement"
+  short_description: "Build one task test-first with evidence"
+  default_prompt: "Use $implement to build the selected task and report evidence for each criterion."

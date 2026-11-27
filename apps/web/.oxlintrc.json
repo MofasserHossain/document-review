@@ -1,0 +1,9 @@
+{
+  "extends": ["../../packages/oxlint-configs/react.json"],
+  "plugins": ["eslint", "typescript", "react", "jsx-a11y", "nextjs"],
+  "rules": {
+    "nextjs/no-duplicate-head": "error",
+    "nextjs/no-head-element": "error",
+    "nextjs/no-script-component-in-head": "error"
+  }
+}

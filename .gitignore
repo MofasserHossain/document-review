@@ -1,0 +1,10 @@
+node_modules/
+.next/
+.turbo/
+.pnpm-store/
+.env
+.DS_Store
+next-env.d.ts
+*.tsbuildinfo
+packages/core/generated/
+jd.md

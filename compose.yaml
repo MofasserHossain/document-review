@@ -1,0 +1,4 @@
+# The evaluator can still start and seed the stack with docker compose up.
+include:
+  - path: devservices/compose.yaml
+    project_directory: .

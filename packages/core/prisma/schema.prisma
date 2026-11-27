@@ -1,0 +1,103 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UploadStatus {
+  UPLOADING
+  COMPLETED
+  FAILED
+}
+
+enum ExtractionStatus {
+  QUEUED
+  EXTRACTING
+  EXTRACTED
+  FAILED
+}
+
+enum ReviewDecision {
+  APPROVED
+  CORRECTED
+}
+
+model Document {
+  id        String            @id @default(uuid())
+  type      String
+  title     String
+  createdAt DateTime          @default(now())
+  versions  DocumentVersion[]
+}
+
+model UploadDocument {
+  id        String           @id @default(uuid())
+  targetId  String?
+  type      String
+  filename  String
+  status    UploadStatus     @default(UPLOADING)
+  expiresAt DateTime
+  version   DocumentVersion?
+}
+
+model DocumentVersion {
+  id             String              @id @default(uuid())
+  documentId     String
+  document       Document            @relation(fields: [documentId], references: [id])
+  number         Int
+  filename       String
+  objectKey      String              @unique
+  uploadIntentId String?             @unique
+  uploadIntent   UploadDocument?     @relation(fields: [uploadIntentId], references: [id])
+  status         ExtractionStatus    @default(QUEUED)
+  parsedText     String?
+  failure        String?
+  activeAttempt  String?
+  leaseUntil     DateTime?
+  attempts       ExtractionAttempt[]
+  values         ExtractedField[]
+  createdAt      DateTime            @default(now())
+
+  @@unique([documentId, number])
+  @@index([status, leaseUntil])
+}
+
+model ExtractionAttempt {
+  id         String          @id
+  versionId  String
+  version    DocumentVersion @relation(fields: [versionId], references: [id])
+  startedAt  DateTime        @default(now())
+  finishedAt DateTime?
+  model      String?
+  prompt     Json?
+  response   String?
+  failure    String?
+}
+
+model ExtractedField {
+  id        String          @id @default(uuid())
+  versionId String
+  version   DocumentVersion @relation(fields: [versionId], references: [id])
+  field     String
+  value     Json?
+  evidence  String?
+  gapReason String?
+  review    FieldReview?
+
+  @@unique([versionId, field])
+}
+
+model FieldReview {
+  id            String         @id @default(uuid())
+  fieldValueId  String         @unique
+  fieldValue    ExtractedField @relation(fields: [fieldValueId], references: [id])
+  decision      ReviewDecision
+  reviewedValue Json?
+  note          String?
+  carriedFrom   String?
+}

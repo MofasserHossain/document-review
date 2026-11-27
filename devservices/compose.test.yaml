@@ -1,0 +1,16 @@
+services:
+  mock-model:
+    image: ${REVIEW_IMAGE:-local/document-review}
+    command: node scripts/mock-model.mjs
+    environment:
+      MOCK_MODEL_DELAY_MS: ${MOCK_MODEL_DELAY_MS:-0}
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+  worker:
+    environment:
+      OPENAI_API_KEY: local-test-only
+      OPENAI_API_URL: http://mock-model:8080
+    depends_on:
+      mock-model:
+        condition: service_started

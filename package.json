@@ -1,0 +1,29 @@
+{
+  "name": "document-review",
+  "private": true,
+  "scripts": {
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "lint": "pnpm lint:filenames && turbo run lint",
+    "typings": "turbo run typings",
+    "knip": "knip",
+    "format:check": "oxfmt --check apps packages scripts .oxfmtrc.jsonc .oxlintrc.json package.json turbo.json knip.json",
+    "format:fix": "oxfmt apps packages scripts .oxfmtrc.jsonc .oxlintrc.json package.json turbo.json knip.json",
+    "verify": "pnpm lint && pnpm typings && pnpm knip && pnpm format:check && pnpm test && pnpm build",
+    "lint:filenames": "node scripts/check-filenames.mjs",
+    "test:smoke": "node scripts/smoke-review.mjs",
+    "test:integration": "node scripts/test-integration.mjs",
+    "test:e2e": "node scripts/test-integration.mjs --browser",
+    "dev": "node scripts/dev.mjs"
+  },
+  "devDependencies": {
+    "knip": "6.48.0",
+    "oxfmt": "0.80.0",
+    "oxlint": "1.95.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "playwright": "^1.65.1",
+    "turbo": "2.11.13",
+    "typescript": "7.0.2"
+  },
+  "packageManager": "pnpm@10.14.0"
+}

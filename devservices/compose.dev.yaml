@@ -1,0 +1,14 @@
+services:
+  setup:
+    environment:
+      SEED_FIXTURES: ${SEED_FIXTURES:-0}
+  web:
+    command: pnpm --filter @review/web dev --hostname 0.0.0.0
+    volumes:
+      - ./apps/web/src:/app/apps/web/src
+      - ./packages/core/src:/app/packages/core/src
+  worker:
+    command: pnpm --filter @review/worker dev
+    volumes:
+      - ./apps/worker/src:/app/apps/worker/src
+      - ./packages/core/src:/app/packages/core/src

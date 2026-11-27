@@ -1,0 +1,86 @@
+x-app: &app
+  build: .
+  image: ${REVIEW_IMAGE:-local/document-review}
+  environment: &app-env
+    DATABASE_URL: postgresql://review:review@postgres:5432/review
+    REDIS_URL: redis://redis:6379
+    AWS_ACCESS_KEY_ID: review-local
+    AWS_SECRET_ACCESS_KEY: review-local-secret
+    AWS_REGION: us-east-1
+    S3_BUCKET: documents
+    S3_ENDPOINT: http://bucket:9000
+    S3_PUBLIC_ENDPOINT: http://localhost:${REVIEW_BUCKET_PORT:-9000}
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: review
+      POSTGRES_PASSWORD: review
+      POSTGRES_DB: review
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "review", "-d", "review"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  bucket:
+    image: rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+    environment:
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: review-local
+      RUSTFS_SECRET_KEY: review-local-secret
+      RUSTFS_CORS_ALLOWED_ORIGINS: "http://localhost:${REVIEW_WEB_PORT:-3000},http://127.0.0.1:${REVIEW_WEB_PORT:-3000},http://lune.localhost:${REVIEW_WEB_PORT:-3000}"
+    ports:
+      - "127.0.0.1:${REVIEW_BUCKET_PORT:-9000}:9000"
+    volumes:
+      - bucket:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9001/rustfs/console/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  setup:
+    <<: *app
+    command: sh -c 'pnpm --filter @review/core db:migrate && pnpm --filter @review/worker seed'
+    environment:
+      <<: *app-env
+      SEED_FIXTURES: ${SEED_FIXTURES:-1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bucket:
+        condition: service_healthy
+  web:
+    <<: *app
+    command: sh -c 'pnpm --filter @review/web build && pnpm --filter @review/web start -H 0.0.0.0'
+    ports:
+      - "127.0.0.1:${REVIEW_WEB_PORT:-3000}:3000"
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+  worker:
+    <<: *app
+    command: pnpm --filter @review/worker start
+    environment:
+      <<: *app-env
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_API_URL: ${OPENAI_API_URL:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5.4-mini}
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres:
+  bucket:

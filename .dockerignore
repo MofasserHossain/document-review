@@ -1,0 +1,9 @@
+**/node_modules
+**/.next
+**/.turbo
+.pnpm-store
+.git
+.env
+.agents
+.claude
+packages/core/generated/

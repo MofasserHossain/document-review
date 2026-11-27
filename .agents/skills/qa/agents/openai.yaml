@@ -1,0 +1,4 @@
+interface:
+  display_name: "QA"
+  short_description: "Check running behavior against acceptance"
+  default_prompt: "Use $qa to verify the selected revision against its acceptance criteria."
