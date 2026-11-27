@@ -1,25 +1,23 @@
-import { failUpload, uploadResponse, UploadError } from '@/lib/uploads';
+import { ApiError, parseInput, readJson, respond } from '@/lib/api-route';
+import { uploadFailureBody, uploadParams } from '@/lib/schemas';
+import { failUpload } from '@/lib/uploads';
 import { db } from '@review/core/db';
 import { deleteObject } from '@review/core/storage';
 
 // The browser reports a transfer it could not finish, including through sendBeacon on page close.
-export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  return uploadResponse(async () => {
-    const body: unknown = await request.json().catch(() => null);
-    const reason =
-      body && typeof body === 'object' && 'reason' in body && typeof body.reason === 'string'
-        ? body.reason.trim()
-        : '';
+export function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  return respond(async () => {
+    const { id } = parseInput(uploadParams, await params);
+    const { reason } = parseInput(uploadFailureBody, await readJson(request));
     const upload = await db.uploadDocument.findUnique({
       where: { id },
       select: { status: true, stagingKey: true },
     });
     if (!upload) {
-      throw new UploadError(404, 'Upload not found.');
+      throw new ApiError(404, 'Upload not found.');
     }
     if (upload.status === 'COMPLETED') {
-      throw new UploadError(409, 'The upload was already accepted.');
+      throw new ApiError(409, 'The upload was already accepted.');
     }
     if (await failUpload(id, reason || 'The upload did not finish.')) {
       if (upload.stagingKey) {
@@ -29,5 +27,5 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       }
     }
     return { status: 'failed' };
-  }, 200);
+  });
 }

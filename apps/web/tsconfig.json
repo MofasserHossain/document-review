@@ -3,6 +3,7 @@
   "compilerOptions": {
     "jsx": "preserve",
     "isolatedModules": true,
+    "resolveJsonModule": true,
     "plugins": [
       {
         "name": "next"

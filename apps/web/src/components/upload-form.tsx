@@ -1,13 +1,19 @@
 'use client';
 
+import { zodResolver } from '@hookform/resolvers/zod';
 import { Dialog } from 'radix-ui';
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useState } from 'react';
+import { Controller, useForm, useWatch } from 'react-hook-form';
 
 import { Button } from '@/components/ui/button';
 import { SelectField } from '@/components/ui/select';
-import { maxPdfBytes, maxPdfPages } from '@review/core/pdf-limits';
+import { uploadFormSchema, type DocumentType } from '@/lib/schemas';
+import { maxPdfPages } from '@review/core/pdf-limits';
+
+const errorClass = 'text-sm text-red-700';
 
 // Chooses the PDF and hands it off. Transfer and verification progress appear on the page.
+// A revision keeps its document's type, so its form hides the type and the API ignores it.
 export function UploadForm({
   documentId,
   disabled,
@@ -15,26 +21,19 @@ export function UploadForm({
 }: {
   documentId?: string;
   disabled?: boolean;
-  onStart: (file: File, type: string) => void;
+  onStart: (file: File, type: DocumentType) => void;
 }) {
-  const id = useId();
+  const typeId = useId();
+  const typeErrorId = useId();
+  const fileErrorId = useId();
   const [open, setOpen] = useState(false);
-  const [documentType, setDocumentType] = useState('invoice');
-  const [filename, setFilename] = useState('');
-  const [error, setError] = useState('');
-
-  function upload(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const file = new FormData(form).get('file');
-    if (!(file instanceof File) || !file.size || file.size > maxPdfBytes) {
-      setError('Choose a PDF of up to 10 MiB.');
-      return;
-    }
-    onStart(file, documentType);
-    form.reset();
-    setOpen(false);
-  }
+  const {
+    control,
+    handleSubmit,
+    reset,
+    formState: { errors },
+  } = useForm({ resolver: zodResolver(uploadFormSchema), defaultValues: { type: 'invoice' } });
+  const file = useWatch({ control, name: 'file' });
 
   const title = documentId ? 'Upload revision' : 'Upload PDF';
   return (
@@ -42,9 +41,7 @@ export function UploadForm({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        setFilename('');
-        setDocumentType('invoice');
-        setError('');
+        reset();
       }}
     >
       <Dialog.Trigger asChild>
@@ -61,48 +58,78 @@ export function UploadForm({
               Select a text-based PDF up to 10 MiB and {maxPdfPages} pages.
             </Dialog.Description>
           </div>
-          <form onSubmit={upload} className="space-y-4">
+          <form
+            noValidate
+            className="space-y-4"
+            onSubmit={(event) =>
+              void handleSubmit((upload) => {
+                onStart(upload.file, upload.type);
+                setOpen(false);
+                reset();
+              })(event)
+            }
+          >
             {!documentId && (
               <div className="space-y-1.5">
-                <label htmlFor={id} className="text-sm font-medium">
+                <label htmlFor={typeId} className="text-sm font-medium">
                   Document type
                 </label>
-                <SelectField
-                  id={id}
-                  value={documentType}
-                  onValueChange={setDocumentType}
-                  className="w-full"
-                  options={[
-                    { value: 'invoice', label: 'Invoice' },
-                    { value: 'lease', label: 'Lease' },
-                    { value: 'market_report', label: 'Market report' },
-                  ]}
+                <Controller
+                  control={control}
+                  name="type"
+                  render={({ field }) => (
+                    <SelectField
+                      id={typeId}
+                      value={field.value}
+                      onValueChange={field.onChange}
+                      className="w-full"
+                      options={[
+                        { value: 'invoice', label: 'Invoice' },
+                        { value: 'lease', label: 'Lease' },
+                        { value: 'market_report', label: 'Market report' },
+                      ]}
+                    />
+                  )}
                 />
+                {errors.type && (
+                  <p id={typeErrorId} role="alert" className={errorClass}>
+                    {errors.type.message}
+                  </p>
+                )}
               </div>
             )}
             <div className="space-y-1.5">
               <p className="text-sm font-medium">PDF file</p>
               <label className="relative grid min-h-24 cursor-pointer place-content-center gap-1 rounded-lg border border-dashed bg-muted/40 px-4 py-4 text-center focus-within:ring-2 focus-within:ring-ring hover:bg-muted">
-                <input
+                <Controller
+                  control={control}
                   name="file"
-                  type="file"
-                  accept=".pdf,application/pdf"
-                  required
-                  aria-label="PDF file"
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                  onChange={(event) => setFilename(event.currentTarget.files?.[0]?.name ?? '')}
+                  render={({ field }) => (
+                    <input
+                      ref={field.ref}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      onChange={(event) => field.onChange(event.currentTarget.files?.[0])}
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      aria-label="PDF file"
+                      aria-invalid={Boolean(errors.file)}
+                      aria-describedby={errors.file ? fileErrorId : undefined}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                    />
+                  )}
                 />
-                <span className="text-sm font-medium break-all">{filename || 'Choose a PDF'}</span>
-                {filename && (
-                  <span className="text-xs text-muted-foreground">Click to replace</span>
-                )}
+                <span className="text-sm font-medium break-all">
+                  {file?.name || 'Choose a PDF'}
+                </span>
+                {file && <span className="text-xs text-muted-foreground">Click to replace</span>}
               </label>
+              {errors.file && (
+                <p id={fileErrorId} role="alert" className={errorClass}>
+                  {errors.file.message}
+                </p>
+              )}
             </div>
-            {error && (
-              <p role="alert" className="text-sm text-red-700">
-                {error}
-              </p>
-            )}
             <div className="flex justify-end gap-2 border-t pt-4">
               <Dialog.Close asChild>
                 <Button type="button" variant="outline">

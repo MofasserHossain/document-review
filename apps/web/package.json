@@ -6,6 +6,7 @@
     "start": "next start",
     "lint": "oxlint --type-aware --deny-warnings src e2e",
     "typings": "next typegen && tsc --noEmit && tsc --noEmit -p e2e",
+    "test": "node --test src/lib/*.test.ts",
     "knip": "cd ../.. && knip --workspace apps/web",
     "format:check": "oxfmt --check .",
     "format:fix": "oxfmt .",
@@ -14,6 +15,7 @@
     "e2e:live": "playwright test --config e2e/playwright.live.config.ts"
   },
   "dependencies": {
+    "@hookform/resolvers": "7.0.9",
     "@review/core": "workspace:*",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
@@ -21,7 +23,9 @@
     "radix-ui": "^1.8.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "tailwind-merge": "3.7.1"
+    "react-hook-form": "7.92.0",
+    "tailwind-merge": "3.7.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",

@@ -66,6 +66,8 @@ Postgres is the system of record. An accepted upload commits its version as `que
 | API framework | Next.js route handlers | One deployable serves the UI and API from the same origin. The separate worker carries the slow, failure-prone work. |
 | Status updates | Poll every 2 seconds, only while an extraction or upload is in progress | Extraction takes seconds, and few reviewers watch one page. Polling stops when idle and needs no extra infrastructure. |
 | Corrections | A review sits beside the model's value | Reviewers and audits can see both. The effective value is `reviewedValue`, falling back to `value`. |
+| Correction format | Checked against the field's type, then stored in the same form as an extracted value | `$1,985.00` becomes `1985.00` and `4.2%` becomes `4.2`, so a corrected value compares and exports like an extracted one. An impossible date or a non-numeric amount is rejected with a message for that type. |
+| Request validation | Zod schemas in `apps/web/src/lib/schemas.ts`, shared by every route handler and by the React Hook Form forms | One definition describes what the API accepts, and the browser shows the error the server would return before anything is sent. Malformed input returns 400 and names each failing field. Limit and state errors keep 404, 409, 410, 413 and 422. |
 | Revision during extraction | Rejected with `409 Conflict` | A revision always compares against a finished version, so carry-over stays deterministic. |
 | Parsed text | Stored per version | An old version's evidence stays checkable and visible against its own text after newer versions exist. |
 | Evidence | The quote must match the stored text character for character, except that runs of whitespace may differ. A space may match a line break but never a page break. The stored evidence is the exact source passage. | A live run showed models rewrite PDF line wrapping, quoting `twenty-four (24)\nmonths` as `twenty-four (24) months`. Requiring every other character still rejects invented quotes. The prompt sends the document text unescaped, because JSON-escaped text led the model to copy `\"` into its quotes. |
@@ -79,16 +81,17 @@ Postgres is the system of record. An accepted upload commits its version as `que
 - `pnpm verify` runs lint, typings, Knip, formatting, unit tests and the build as separate checks. Lint and typings also cover the end-to-end suite.
 - `pnpm test:e2e` runs the Playwright suite in `apps/web/e2e` through Turbo, and needs no provider key.
   - Global setup builds a uniquely named Compose project on free local ports, with real Postgres, Redis and S3-compatible storage and a deterministic model, then waits for the seeded samples. Global teardown removes the project, its volumes and its image.
-  - The 20 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
+  - The 25 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
 
   | File | Covers |
   |---|---|
   | `seed.spec.ts` | Version 1 of each sample, multi-line evidence and the missing-income gap |
   | `uploads.spec.ts` | Signed and multipart uploads, upload limits, and failed, expired and dismissed uploads |
   | `extraction.spec.ts` | Evidence on a later page, the page limit, unparseable PDFs, invented quotes, and provider failure and retry |
-  | `revisions.spec.ts` | v2 carry-over, carry-over after a failed revision, 409 during extraction, read-only history |
-  | `recovery.spec.ts` | A worker kill with a Redis flush and full restart, `docker compose restart` mid-extraction, duplicate jobs, a worker stop, a Redis outage and a bucket restart |
-  | `review-ui.spec.ts` | A Chromium walkthrough of upload cards, review, revision, history and gaps, tagged `@browser` |
+  | `revisions.spec.ts` | v2 carry-over, carry-over after a failed revision, a corrected gap returning to pending, two simultaneous revisions, 409 during extraction, read-only history |
+  | `recovery.spec.ts` | A worker kill with a Redis flush and full restart, `docker compose restart` mid-extraction, duplicate jobs, a worker stop, a Redis outage, a Postgres outage and a bucket restart |
+  | `validation.spec.ts` | Malformed IDs, queries and bodies, and corrections checked and stored by field type |
+  | `review-ui.spec.ts` | A Chromium walkthrough of form validation, upload cards, review, revision, history and gaps, tagged `@browser` |
 
 - `pnpm test:integration` runs the same suite without the `@browser` walkthrough.
   - To run one area, use `pnpm --filter @review/web e2e:test --grep recovery`.
@@ -99,8 +102,8 @@ Postgres is the system of record. An accepted upload commits its version as `que
 ## Cut and next
 
 - OCR for scanned PDFs, quote highlighting inside the PDF, automatic document classification and cloud deployment are out of scope. The split view uses the browser's PDF viewer, with a link to open the file.
-- A correction is stored as entered. Next, validate it and convert it to the field's type.
 - Give the model a per-field structured-output schema, so the provider enforces each value's type.
+- Move the document and field type definitions into `packages/core`. Today the web schemas and the worker's extraction schema each declare them.
 - Clean up a staged file that is replaced after finalization, and a stored PDF whose upload transaction failed.
 - Keep a history of review decisions. Today a new decision replaces the previous one on the same field.
 - On shutdown, retry the hand-back until Postgres returns, and log it when the hand-back fails. Then `docker compose restart` would requeue interrupted work in seconds instead of after the lease. Today a failed hand-back is silent.

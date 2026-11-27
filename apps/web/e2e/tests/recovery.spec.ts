@@ -145,6 +145,17 @@ test('accepts uploads while Redis is down and extracts them once it returns', as
   expect((await settled(missed.id, 'extracted')).values).toHaveLength(5);
 });
 
+test('answers with a JSON error while Postgres is down and serves again once it returns', async () => {
+  docker('stop', 'postgres');
+  try {
+    const outage = await api<{ error: string }>('/api/documents', undefined, 500);
+    expect(outage.error).toBe('The request could not be processed.');
+  } finally {
+    docker('start', 'postgres');
+  }
+  await waitForWeb();
+});
+
 test('keeps stored PDFs across a bucket restart', async () => {
   docker('restart', 'bucket');
   const stored = await waitFor('the bucket to serve PDFs again', async () => {

@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useId, useState } from 'react';
 
+import { CorrectionForm } from '@/components/correction-form';
 import { ExtractionStatus } from '@/components/extraction-status';
 import { ReviewStatus } from '@/components/review-status';
 import { Badge } from '@/components/ui/badge';
@@ -11,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { SelectField } from '@/components/ui/select';
 import { UploadCards } from '@/components/upload-cards';
 import { UploadForm } from '@/components/upload-form';
-import { inputClass, isExtracting, request, type Detail } from '@/lib/review-client';
+import { isExtracting, request, type Detail } from '@/lib/review-client';
 import { useUploads, type UploadIntent } from '@/lib/use-uploads';
 
 export default function ReviewPage() {
@@ -225,49 +226,16 @@ export default function ReviewPage() {
                       </p>
                     )}
                     {readOnly ? null : editing === field.id ? (
-                      <form
-                        className="space-y-2"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          const data = new FormData(event.currentTarget);
-                          void mutate(reviewUrl, {
-                            decision: 'correct',
-                            value: data.get('value'),
-                            note: data.get('note'),
-                          });
-                        }}
-                      >
-                        <label className="grid gap-1 text-sm font-medium">
-                          Corrected value
-                          <input
-                            name="value"
-                            className={inputClass}
-                            defaultValue={field.review?.reviewedValue ?? field.value ?? ''}
-                            required
-                            maxLength={2000}
-                          />
-                        </label>
-                        <label className="grid gap-1 text-sm font-medium">
-                          Note (optional)
-                          <input
-                            name="note"
-                            className={inputClass}
-                            defaultValue={field.review?.note ?? ''}
-                            maxLength={2000}
-                          />
-                        </label>
-                        <div className="flex flex-wrap gap-2">
-                          <Button disabled={saving}>Save correction</Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            disabled={saving}
-                            onClick={() => setEditing(undefined)}
-                          >
-                            Cancel
-                          </Button>
-                        </div>
-                      </form>
+                      <CorrectionForm
+                        type={field.type}
+                        value={String(field.review?.reviewedValue ?? field.value ?? '')}
+                        note={field.review?.note ?? ''}
+                        saving={saving}
+                        onSave={(correction) =>
+                          void mutate(reviewUrl, { decision: 'correct', ...correction })
+                        }
+                        onCancel={() => setEditing(undefined)}
+                      />
                     ) : (
                       <div className="flex flex-wrap gap-2">
                         {field.value !== null && field.review?.decision !== 'approved' && (

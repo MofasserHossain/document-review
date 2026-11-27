@@ -4,49 +4,39 @@ import { db } from '@review/core/db';
 import { maxPdfBytes } from '@review/core/pdf-limits';
 import { deleteObject, readPdf, savePdf, signUpload } from '@review/core/storage';
 
+import { ApiError, parseInput, readForm, readJson } from './api-route.ts';
 import { publicUpload } from './api-status.ts';
-
-export class UploadError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-function validateType(type: unknown) {
-  if (type !== 'invoice' && type !== 'lease' && type !== 'market_report') {
-    throw new UploadError(400, 'Select Invoice, Lease, or Market report.');
-  }
-  return type;
-}
+import {
+  documentTypeSchema,
+  documentUpload,
+  finalizeBody,
+  revisionUpload,
+  type DocumentType,
+  type UploadIntentRequest,
+} from './schemas.ts';
 
 function validatePdf(bytes: Buffer) {
   if (bytes.length > maxPdfBytes) {
-    throw new UploadError(413, 'PDF exceeds 10 MiB.');
+    throw new ApiError(413, 'PDF exceeds 10 MiB.');
   }
   if (bytes.subarray(0, 5).toString() !== '%PDF-') {
-    throw new UploadError(422, 'The file has no PDF header.');
+    throw new ApiError(422, 'The file has no PDF header.');
   }
 }
 
-async function resolveType(type: unknown, targetId?: string) {
-  if (!targetId) {
-    return validateType(type);
+// A revision takes its document's type. The request schemas require a type for a new document.
+async function resolveType(type: DocumentType | undefined, targetId?: string) {
+  if (targetId) {
+    const parent = await db.document.findUnique({ where: { id: targetId } });
+    if (!parent) {
+      throw new ApiError(404, 'Document not found.');
+    }
+    return documentTypeSchema.parse(parent.type);
   }
-  const parent = await db.document.findUnique({ where: { id: targetId } });
-  if (!parent) {
-    throw new UploadError(404, 'Document not found.');
+  if (!type) {
+    throw new ApiError(400, 'Select Invoice, Lease, or Market report.');
   }
-  return validateType(parent.type);
-}
-
-function validateFilename(filename: unknown) {
-  if (typeof filename !== 'string' || !filename.trim() || filename.length > 255) {
-    throw new UploadError(400, 'Provide a valid filename.');
-  }
-  return filename;
+  return type;
 }
 
 const uploadLifetimeSeconds = 300;
@@ -66,38 +56,27 @@ async function recordingFailure<T>(uploadId: string, action: () => Promise<T>) {
   try {
     return await action();
   } catch (error) {
-    if (error instanceof UploadError) {
+    if (error instanceof ApiError) {
       await failUpload(uploadId, error.message);
     }
     throw error;
   }
 }
 
-export async function createIntent(
-  type: unknown,
-  filename: unknown,
-  targetId?: string,
-  size?: unknown,
-) {
-  const name = validateFilename(filename);
-  if (size !== undefined) {
-    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) {
-      throw new UploadError(400, 'Provide a valid PDF file size.');
-    }
-    if (size > maxPdfBytes) {
-      throw new UploadError(413, 'PDF exceeds 10 MiB.');
-    }
+export async function createIntent({ type, documentId, filename, size }: UploadIntentRequest) {
+  if (size !== undefined && size > maxPdfBytes) {
+    throw new ApiError(413, 'PDF exceeds 10 MiB.');
   }
   const id = randomUUID();
   const stagingKey = `staging/${id}`;
   await db.uploadDocument.create({
     data: {
       id,
-      type: await resolveType(type, targetId),
-      filename: name,
-      targetId,
+      type: await resolveType(type, documentId),
+      filename,
+      targetId: documentId,
       stagingKey,
-      size: typeof size === 'number' ? size : undefined,
+      size,
       expiresAt: uploadExpiry(),
     },
   });
@@ -109,50 +88,48 @@ export async function acceptUpload(request: Request, targetId?: string) {
   if (multipart) {
     const contentLength = Number(request.headers.get('content-length'));
     if (contentLength > maxPdfBytes + 65536) {
-      throw new UploadError(413, 'PDF exceeds 10 MiB.');
+      throw new ApiError(413, 'PDF exceeds 10 MiB.');
     }
-    const form = await request.formData();
-    const file = form.get('file');
-    if (!(file instanceof File) || !file.size) {
-      throw new UploadError(400, 'Provide a PDF file.');
-    }
-    const filename = validateFilename(file.name || 'upload.pdf');
-    const type = await resolveType(form.get('type'), targetId);
+    const form = await readForm(request);
+    const fields = { type: form.get('type') ?? undefined, file: form.get('file') ?? undefined };
+    // A revision's type comes from its document, so a submitted type is ignored.
+    const { file, type: requested } = targetId
+      ? { ...parseInput(revisionUpload, fields), type: undefined }
+      : parseInput(documentUpload, fields);
+    const filename = file.name.trim() || 'upload.pdf';
+    const type = await resolveType(requested, targetId);
     const upload = await db.uploadDocument.create({
       data: { type, filename, targetId, size: file.size, expiresAt: uploadExpiry() },
     });
     return recordingFailure(upload.id, async () => {
       if (file.size > maxPdfBytes) {
-        throw new UploadError(413, 'PDF exceeds 10 MiB.');
+        throw new ApiError(413, 'PDF exceeds 10 MiB.');
       }
       const bytes = Buffer.from(await file.arrayBuffer());
       return publicUpload(await acceptPdf(bytes, filename, type, targetId, upload.id));
     });
   }
 
-  const body = await request.json();
-  if (typeof body?.uploadId !== 'string') {
-    throw new UploadError(400, 'Provide an upload ID.');
-  }
+  const { uploadId } = parseInput(finalizeBody, await readJson(request));
   const intent = await db.uploadDocument.findUnique({
-    where: { id: body.uploadId },
+    where: { id: uploadId },
     include: { version: true },
   });
   if (!intent || intent.targetId !== (targetId ?? null)) {
-    throw new UploadError(404, 'Upload not found.');
+    throw new ApiError(404, 'Upload not found.');
   }
   if (intent.version) {
     return publicUpload(intent.version);
   }
   if (intent.status === 'FAILED') {
-    throw new UploadError(410, intent.failure ?? 'This upload failed.');
+    throw new ApiError(410, intent.failure ?? 'This upload failed.');
   }
   const stagingKey = intent.stagingKey ?? `staging/${intent.id}`;
   let accepted;
   try {
     accepted = await recordingFailure(intent.id, async () => {
       if (intent.expiresAt <= new Date()) {
-        throw new UploadError(410, 'Upload expired.');
+        throw new ApiError(410, 'Upload expired.');
       }
       return acceptPdf(
         await readStaged(stagingKey),
@@ -179,10 +156,10 @@ async function readStaged(stagingKey: string) {
     return await readPdf(stagingKey);
   } catch (error) {
     if (error instanceof Error && error.name === 'NoSuchKey') {
-      throw new UploadError(409, 'Upload the PDF before finalizing.');
+      throw new ApiError(409, 'Upload the PDF before finalizing.');
     }
     if (error instanceof Error && error.message === 'PDF exceeds 10 MiB.') {
-      throw new UploadError(413, error.message);
+      throw new ApiError(413, error.message);
     }
     throw error;
   }
@@ -213,7 +190,7 @@ async function acceptPdf(
           select: { status: true, failure: true },
         });
         if (upload.status === 'FAILED') {
-          throw new UploadError(410, upload.failure ?? 'This upload failed.');
+          throw new ApiError(410, upload.failure ?? 'This upload failed.');
         }
       }
       let documentId = targetId;
@@ -223,14 +200,14 @@ async function acceptPdf(
           Array<{ id: string }>
         >`SELECT id FROM "Document" WHERE id = ${documentId} FOR UPDATE`;
         if (!parent.length) {
-          throw new UploadError(404, 'Document not found.');
+          throw new ApiError(404, 'Document not found.');
         }
         const previous = await tx.documentVersion.findFirst({
           where: { documentId },
           orderBy: { number: 'desc' },
         });
         if (previous?.status === 'QUEUED' || previous?.status === 'EXTRACTING') {
-          throw new UploadError(409, 'Wait for the current extraction to finish.');
+          throw new ApiError(409, 'Wait for the current extraction to finish.');
         }
         number = (previous?.number ?? 0) + 1;
       } else {
@@ -253,26 +230,11 @@ async function acceptPdf(
     }
     return accepted;
   } catch (error) {
-    if (error instanceof UploadError) {
+    if (error instanceof ApiError) {
       await deleteObject(objectKey).catch((cleanupError) =>
         console.error('Object cleanup failed', cleanupError),
       );
     }
     throw error;
-  }
-}
-
-export async function uploadResponse(action: () => Promise<unknown>, status: number) {
-  try {
-    return Response.json(await action(), { status });
-  } catch (error) {
-    if (error instanceof UploadError) {
-      return Response.json({ error: error.message }, { status: error.status });
-    }
-    if (error instanceof SyntaxError) {
-      return Response.json({ error: 'Invalid request body.' }, { status: 400 });
-    }
-    console.error(error);
-    return Response.json({ error: 'The upload could not be processed.' }, { status: 500 });
   }
 }

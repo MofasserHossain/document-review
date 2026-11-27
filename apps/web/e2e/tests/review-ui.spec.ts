@@ -18,6 +18,8 @@ test(
 
     await page.getByRole('button', { name: 'Upload PDF' }).click();
     const rejected = page.getByRole('dialog', { name: 'Upload PDF' });
+    await rejected.getByRole('button', { name: 'Upload PDF' }).click();
+    await expect(rejected.getByRole('alert')).toHaveText('Choose a PDF file.');
     await rejected.getByLabel('PDF file').setInputFiles({
       name: 'browser-not-a-pdf.pdf',
       mimeType: 'application/pdf',
@@ -49,6 +51,19 @@ test(
 
     const fields = page.getByRole('article');
     await expect(fields).toHaveCount(5);
+    // The correction form checks the value against the field's type before sending it.
+    const total = fields.filter({ hasText: 'Total Amount' });
+    await total.getByRole('button', { name: 'Correct' }).click();
+    const amount = total.getByLabel('Corrected value');
+    await expect(amount).toHaveAttribute('inputmode', 'decimal');
+    await amount.fill('about two thousand');
+    await total.getByRole('button', { name: 'Save correction' }).click();
+    await expect(total.getByRole('alert')).toHaveText('Enter an amount such as 1985.00.');
+    await total.getByRole('button', { name: 'Cancel' }).click();
+    const issueDate = fields.filter({ hasText: 'Issue Date' });
+    await issueDate.getByRole('button', { name: 'Correct' }).click();
+    await expect(issueDate.getByLabel('Corrected value')).toHaveAttribute('type', 'date');
+    await issueDate.getByRole('button', { name: 'Cancel' }).click();
     const vendor = fields.filter({ hasText: 'Vendor Name' });
     await vendor.getByRole('button', { name: 'Correct' }).click();
     await vendor.getByLabel('Corrected value').fill('Meridian Office Supplies LLC');
