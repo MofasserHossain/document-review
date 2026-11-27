@@ -1,0 +1,5 @@
+{
+  "extends": "../../../packages/tsconfigs/base.json",
+  "include": ["**/*.ts"],
+  "exclude": ["test-results", "playwright-report"]
+}

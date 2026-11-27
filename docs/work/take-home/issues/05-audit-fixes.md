@@ -35,9 +35,9 @@ The API identifies documents consistently. A revision carries reviews forward fr
 ## Verification
 
 - Unit: `node --test packages/core/src/*.test.ts` and `node --test apps/worker/src/extraction/*.test.ts`.
-- API: `REVIEW_URL=<isolated stack URL> node scripts/smoke-review.mjs` against an isolated mock stack.
-- Final: `pnpm verify`, `pnpm test:integration` and `pnpm test:e2e`.
-- Live: `pnpm test:smoke` against an isolated stack that uses the `.env` provider.
+- End to end: `pnpm test:e2e` runs the Playwright suite in `apps/web/e2e`. Run one area with `pnpm --filter @review/web e2e:test --grep <area>`.
+- Final: `pnpm verify` and `pnpm test:e2e`.
+- Live: `pnpm test:smoke` against a running stack that uses the `.env` provider.
 
 ## Scope
 
@@ -84,3 +84,10 @@ The first live rerun showed two more provider behaviors, now handled:
 - Groq once rejected an empty generation with `json_validate_failed`. The version showed as failed and retryable, and Retry extracted it. The output limit rose from 4,096 to 16,384 tokens, because reasoning models count their reasoning toward it.
 
 OpenAI with the default `gpt-5.4-mini` wasn't run, because no OpenAI key is configured.
+
+End-to-end reorganization on 2026-11-27, at the user's request and following the user's spensa layout:
+
+- The Compose and browser checks moved from `scripts/test-integration.mjs`, `scripts/browser-review.mjs` and `scripts/smoke-review.mjs` into a Playwright Test suite in `apps/web/e2e`.
+- Global setup starts the isolated stack, and global teardown removes it. Six spec files group 19 named tests by area. `live/` holds the real-model smoke test.
+- The deterministic model moved to `apps/web/e2e/mock-model.mjs`. `pnpm test:e2e`, `pnpm test:integration` and `pnpm test:smoke` run the suite through Turbo and the web package.
+- `pnpm test:e2e` passed 19 of 19 in 4.4 minutes, and teardown left no containers or images.

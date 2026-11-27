@@ -31,6 +31,9 @@
     "@review/web#typings": {
       "dependsOn": ["^build"],
       "cache": false
+    },
+    "e2e:test": {
+      "cache": false
     }
   },
   "globalDependencies": ["packages/oxlint-configs/**", "packages/tsconfigs/**", ".oxlintrc.json"]

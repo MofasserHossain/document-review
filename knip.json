@@ -2,11 +2,11 @@
   "ignoreExportsUsedInFile": true,
   "workspaces": {
     ".": {
-      "entry": ["scripts/mock-model.mjs"],
       "project": ["scripts/*.mjs"]
     },
     "apps/web": {
-      "ignoreDependencies": ["shadcn"]
+      "ignoreDependencies": ["shadcn"],
+      "entry": ["e2e/tests/**/*.spec.ts", "e2e/live/**/*.spec.ts", "e2e/mock-model.mjs"]
     },
     "apps/worker": {
       "entry": ["src/**/*.test.ts"],

@@ -8,3 +8,5 @@ next-env.d.ts
 *.tsbuildinfo
 packages/core/generated/
 jd.md
+test-results/
+playwright-report/
