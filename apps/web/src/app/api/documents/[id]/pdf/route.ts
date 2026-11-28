@@ -1,7 +1,7 @@
 import { ApiError, parseInput, readQuery, respond } from '@/lib/api-route';
 import { documentParams, versionQuery } from '@/lib/schemas';
 import { db } from '@review/core/db';
-import { readPdf } from '@review/core/storage';
+import { getStorage } from '@review/core/storage';
 
 export function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   return respond(async () => {
@@ -15,7 +15,7 @@ export function GET(request: Request, { params }: { params: Promise<{ id: string
     if (!version) {
       throw new ApiError(404, 'PDF version not found.');
     }
-    const bytes = await readPdf(version.objectKey);
+    const bytes = await getStorage().readPdf(version.objectKey);
     return new Response(new Uint8Array(bytes), {
       headers: {
         'Content-Type': 'application/pdf',

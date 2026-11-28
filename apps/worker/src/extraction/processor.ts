@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 
 import { db } from '@review/core/db';
 import { validateFields } from '@review/core/evidence';
-import { readPdf } from '@review/core/storage';
+import { getStorage } from '@review/core/storage';
 
 import {
   claimVersion,
@@ -32,6 +32,8 @@ function failureMessage(error: unknown, signal: AbortSignal) {
 }
 
 export async function createExtractionProcessor(apiKey: string, model: string) {
+  // Built once at startup, so a storage misconfiguration stops the worker before it claims work.
+  const storage = getStorage();
   const definitions = extractionDefinitionsSchema.parse(
     JSON.parse(
       await readFile(new URL('../../../../fixtures/expected-fields.json', import.meta.url), 'utf8'),
@@ -58,7 +60,8 @@ export async function createExtractionProcessor(apiKey: string, model: string) {
       leaseRenewalMs,
     );
     try {
-      const text = await parsePdf(await readPdf(claimed.objectKey, signal), signal);
+      const pdf = await storage.readPdf(claimed.objectKey, signal);
+      const text = await parsePdf(pdf, signal);
       const documentType = extractionRequestSchema.shape.documentType.parse(claimed.document.type);
       const { expectedFields, documentText } = extractionRequestSchema.parse({
         documentType,

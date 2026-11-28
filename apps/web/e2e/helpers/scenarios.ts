@@ -1,32 +1,45 @@
+import { randomUUID } from 'node:crypto';
+
 import { expect } from '@playwright/test';
 
 import { api, baseURL, fieldOf, json, settled, type Accepted, type DocumentDetail } from './api';
 import { sampleBytes, type Sample } from './fixtures';
 
-// The browser's upload path: a signed PUT straight to the bucket, then two racing finalize calls.
+// The browser's upload path: a direct upload to the bucket, then two racing finalize calls.
 export async function signedUpload(
   sample: Sample,
   { origin, documentId }: { origin: string; documentId?: string },
 ) {
-  const intent = await api<{ uploadId: string; url: string }>(
-    '/api/upload-intents',
-    json({ type: 'invoice', filename: sample, documentId }),
-    201,
-  );
+  const key = randomUUID();
+  const createIntent = () =>
+    api<{
+      uploadId: string;
+      url: string | null;
+      method: string;
+      headers: Record<string, string>;
+    }>(
+      '/api/upload-intents',
+      json({ type: 'invoice', filename: sample, documentId }, { 'Idempotency-Key': key }),
+      201,
+    );
+  const intent = await createIntent();
+  if (!intent.url) {
+    throw new Error('The upload intent did not return a transfer URL.');
+  }
   const bytes = sampleBytes(sample);
   const preflight = await fetch(intent.url, {
     method: 'OPTIONS',
     headers: {
       Origin: origin,
-      'Access-Control-Request-Method': 'PUT',
+      'Access-Control-Request-Method': intent.method,
       'Access-Control-Request-Headers': 'content-type',
     },
   });
   expect(preflight.ok, await preflight.text()).toBe(true);
   expect([origin, '*']).toContain(preflight.headers.get('Access-Control-Allow-Origin'));
   const put = await fetch(intent.url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/pdf', Origin: origin },
+    method: intent.method,
+    headers: { ...intent.headers, Origin: origin },
     body: new Uint8Array(bytes),
   });
   expect(put.ok, await put.text()).toBe(true);
@@ -40,11 +53,12 @@ export async function signedUpload(
   expect(two.id).toBe(one.id);
   expect(two.currentVersion.id).toBe(one.currentVersion.id);
   expect('objectKey' in one).toBe(false);
+  expect(await createIntent()).toEqual({ uploadId: intent.uploadId, url: null });
 
   // Replaying the signed URL afterwards must not change the accepted PDF.
   const replay = await fetch(intent.url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/pdf' },
+    method: intent.method,
+    headers: intent.headers,
     body: '%PDF-test-replay',
   });
   expect(replay.ok, await replay.text()).toBe(true);

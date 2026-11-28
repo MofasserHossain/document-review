@@ -1,5 +1,5 @@
 import { db } from '@review/core/db';
-import { deleteObject, oldPdfObjectPages } from '@review/core/storage';
+import { getStorage } from '@review/core/storage';
 
 // A finalize that started just before expiry gets this long before the sweep fails its upload.
 const uploadExpiryGraceMs = 30_000;
@@ -17,16 +17,16 @@ async function failExpiredUploads() {
       data: { status: 'FAILED', failure: 'The upload expired before it was finished.' },
     });
     if (failed.count && upload.stagingKey) {
-      await deleteObject(upload.stagingKey).catch((error) =>
-        console.error('Staging cleanup failed', error),
-      );
+      await getStorage()
+        .deleteObject(upload.stagingKey)
+        .catch((error) => console.error('Staging cleanup failed', error));
     }
   }
 }
 
 // Finalization expires within minutes. Only sweep objects older than the longest acceptance window.
 export async function removeOrphanedPdfs(before = new Date(Date.now() - 86_400_000)) {
-  for await (const keys of oldPdfObjectPages(before)) {
+  for await (const keys of getStorage().oldPdfObjectPages(before)) {
     const referenced = await db.documentVersion.findMany({
       where: { objectKey: { in: keys } },
       select: { objectKey: true },
@@ -34,7 +34,9 @@ export async function removeOrphanedPdfs(before = new Date(Date.now() - 86_400_0
     const retained = new Set(referenced.map(({ objectKey }) => objectKey));
     for (const key of keys) {
       if (!retained.has(key)) {
-        await deleteObject(key).catch((error) => console.error('Orphan PDF cleanup failed', error));
+        await getStorage()
+          .deleteObject(key)
+          .catch((error) => console.error('Orphan PDF cleanup failed', error));
       }
     }
   }

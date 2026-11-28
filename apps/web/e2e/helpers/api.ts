@@ -63,10 +63,10 @@ export async function api<T>(path: string, init?: RequestInit, status = 200): Pr
   return body as T;
 }
 
-export function json(body: unknown): RequestInit {
+export function json(body: unknown, headers?: Record<string, string>): RequestInit {
   return {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   };
 }

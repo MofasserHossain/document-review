@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 
 import { db } from '@review/core/db';
-import { ensureBucket, savePdf } from '@review/core/storage';
+import { getStorage } from '@review/core/storage';
 
 const fixtures = new URL('../../../fixtures/', import.meta.url);
 type Sample = {
@@ -24,7 +24,7 @@ async function seedFixtures() {
     if (await db.documentVersion.findUnique({ where })) {
       continue;
     }
-    await savePdf(key, await readFile(new URL(source.file, fixtures)));
+    await getStorage().savePdf(key, await readFile(new URL(source.file, fixtures)));
     await db.$transaction(async (tx) => {
       await tx.document.upsert({
         where: { id: sample.id },
@@ -46,7 +46,7 @@ async function seedFixtures() {
 }
 
 try {
-  await ensureBucket();
+  await getStorage().ensureBucket();
   if (process.env.SEED_FIXTURES !== '0') {
     await seedFixtures();
   }

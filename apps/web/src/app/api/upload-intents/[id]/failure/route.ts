@@ -2,7 +2,7 @@ import { ApiError, parseInput, readJson, respond } from '@/lib/api-route';
 import { uploadFailureBody, uploadParams } from '@/lib/schemas';
 import { failUpload } from '@/lib/uploads';
 import { db } from '@review/core/db';
-import { deleteObject } from '@review/core/storage';
+import { getStorage } from '@review/core/storage';
 
 // The browser reports a transfer it could not finish, including through sendBeacon on page close.
 export function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -21,9 +21,9 @@ export function POST(request: Request, { params }: { params: Promise<{ id: strin
     }
     if (await failUpload(id, reason || 'The upload did not finish.')) {
       if (upload.stagingKey) {
-        await deleteObject(upload.stagingKey).catch((error) =>
-          console.error('Staging cleanup failed', error),
-        );
+        await getStorage()
+          .deleteObject(upload.stagingKey)
+          .catch((error) => console.error('Staging cleanup failed', error));
       }
     }
     return { status: 'failed' };

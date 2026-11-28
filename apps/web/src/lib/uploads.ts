@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { requireExtractionConfig } from '@/lib/extraction-config';
 import { db } from '@review/core/db';
 import { maxPdfBytes } from '@review/core/pdf-limits';
-import { deleteObject, readPdf, savePdf, signUpload } from '@review/core/storage';
+import { getStorage, PdfTooLargeError, StorageObjectNotFoundError } from '@review/core/storage';
 
 import { ApiError, parseInput, readForm, readJson } from './api-route.ts';
 import { publicUpload } from './api-status.ts';
@@ -64,25 +64,59 @@ async function recordingFailure<T>(uploadId: string, action: () => Promise<T>) {
   }
 }
 
-export async function createIntent({ type, documentId, filename, size }: UploadIntentRequest) {
+function uploadKey(request: Request) {
+  const key = request.headers.get('idempotency-key');
+  if (key !== null && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(key)) {
+    throw new ApiError(400, 'Idempotency-Key must be a UUID.');
+  }
+  return key?.toLowerCase() ?? null;
+}
+
+export async function createIntent(
+  { type, documentId, filename, size }: UploadIntentRequest,
+  request: Request,
+) {
   if (size !== undefined && size > maxPdfBytes) {
     throw new ApiError(413, 'PDF exceeds 10 MiB.');
   }
   requireExtractionConfig();
-  const id = randomUUID();
+  const key = uploadKey(request);
+  const id = key ?? randomUUID();
   const stagingKey = `staging/${id}`;
-  await db.uploadDocument.create({
+  const resolved = await resolveType(type, documentId);
+  const requestHash = key
+    ? createHash('sha256')
+        .update(JSON.stringify(['signed', documentId ?? null, resolved, filename, size ?? null]))
+        .digest('hex')
+    : null;
+  await db.uploadDocument.createMany({
     data: {
       id,
-      type: await resolveType(type, documentId),
+      type: resolved,
       filename,
       targetId: documentId,
       stagingKey,
       size,
       expiresAt: uploadExpiry(),
+      requestHash,
     },
+    skipDuplicates: true,
   });
-  return { uploadId: id, url: await signUpload(stagingKey, uploadLifetimeSeconds) };
+  const upload = await db.uploadDocument.findUniqueOrThrow({
+    where: { id },
+    include: { version: true },
+  });
+  if (upload.requestHash !== requestHash || upload.stagingKey !== stagingKey) {
+    throw new ApiError(409, 'This upload key belongs to a different submission.');
+  }
+  if (upload.version) {
+    return { uploadId: id, url: null };
+  }
+  const secondsLeft = Math.floor((upload.expiresAt.getTime() - Date.now()) / 1000);
+  if (upload.status !== 'UPLOADING' || secondsLeft <= 0) {
+    throw new ApiError(410, upload.failure ?? 'Upload expired.');
+  }
+  return { uploadId: id, ...(await getStorage().signUpload(stagingKey, secondsLeft)) };
 }
 
 export async function acceptUpload(request: Request, targetId?: string) {
@@ -101,10 +135,7 @@ export async function acceptUpload(request: Request, targetId?: string) {
       : parseInput(documentUpload, fields);
     const filename = file.name.trim() || 'upload.pdf';
     const type = await resolveType(requested, targetId);
-    const key = request.headers.get('idempotency-key');
-    if (key !== null && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(key)) {
-      throw new ApiError(400, 'Idempotency-Key must be a UUID.');
-    }
+    const key = uploadKey(request);
     if (file.size > maxPdfBytes) {
       throw new ApiError(413, 'PDF exceeds 10 MiB.');
     }
@@ -117,7 +148,7 @@ export async function acceptUpload(request: Request, targetId?: string) {
       );
     }
 
-    const id = key.toLowerCase();
+    const id = key;
     const requestHash = createHash('sha256')
       .update(JSON.stringify([targetId ?? null, type, filename]))
       .update(bytes)
@@ -179,18 +210,20 @@ export async function acceptUpload(request: Request, targetId?: string) {
     }
     throw error;
   }
-  await deleteObject(stagingKey).catch((error) => console.error('Staging cleanup failed', error));
+  await getStorage()
+    .deleteObject(stagingKey)
+    .catch((error) => console.error('Staging cleanup failed', error));
   return publicUpload(accepted);
 }
 
 async function readStaged(stagingKey: string) {
   try {
-    return await readPdf(stagingKey);
+    return await getStorage().readPdf(stagingKey);
   } catch (error) {
-    if (error instanceof Error && error.name === 'NoSuchKey') {
+    if (error instanceof StorageObjectNotFoundError) {
       throw new ApiError(409, 'Upload the PDF before finalizing.');
     }
-    if (error instanceof Error && error.message === 'PDF exceeds 10 MiB.') {
+    if (error instanceof PdfTooLargeError) {
       throw new ApiError(413, error.message);
     }
     throw error;
@@ -206,7 +239,7 @@ async function acceptPdf(
 ) {
   validatePdf(bytes);
   const objectKey = `pdf/${randomUUID()}.pdf`;
-  await savePdf(objectKey, bytes);
+  await getStorage().savePdf(objectKey, bytes);
 
   try {
     const accepted = await db.$transaction(async (tx) => {
@@ -261,14 +294,16 @@ async function acceptPdf(
       return version;
     });
     if (accepted.objectKey !== objectKey) {
-      await deleteObject(objectKey).catch((error) => console.error('Object cleanup failed', error));
+      await getStorage()
+        .deleteObject(objectKey)
+        .catch((error) => console.error('Object cleanup failed', error));
     }
     return accepted;
   } catch (error) {
     if (error instanceof ApiError) {
-      await deleteObject(objectKey).catch((cleanupError) =>
-        console.error('Object cleanup failed', cleanupError),
-      );
+      await getStorage()
+        .deleteObject(objectKey)
+        .catch((cleanupError) => console.error('Object cleanup failed', cleanupError));
     }
     throw error;
   }

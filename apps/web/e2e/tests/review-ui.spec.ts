@@ -432,12 +432,19 @@ test(
       buffer: sampleBytes('invoice-001.pdf'),
     });
     await dialog.getByText(filename, { exact: true }).waitFor();
+    // The browser sends the PDF straight to the bucket, with the method its upload intent names.
+    const transferred = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).port === process.env.E2E_BUCKET_PORT &&
+        response.request().method() !== 'OPTIONS',
+    );
     const posted = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === '/api/documents' &&
         response.request().method() === 'POST',
     );
     await dialog.getByRole('button', { name: 'Upload PDF' }).click();
+    expect((await transferred).ok()).toBe(true);
     expect((await posted).status()).toBe(202);
     await expect(dialog).toHaveCount(0);
     await expect(page).toHaveURL(new URL('/', baseURL()).href);
