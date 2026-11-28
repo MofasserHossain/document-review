@@ -5,6 +5,7 @@ import type { z } from 'zod';
 
 import {
   correctionValueSchema,
+  documentListQuery,
   documentParams,
   fieldParams,
   reviewBody,
@@ -149,4 +150,12 @@ await test('a revision upload checks a submitted type and then takes its documen
   assert.deepEqual(outcome(revisionUpload, { type: 'unknown', file }), {
     error: 'Select Invoice, Lease, or Market report.',
   });
+});
+
+await test('document list limits default to 10 and accept integers up to 50', () => {
+  assert.deepEqual(documentListQuery.parse({}), { limit: 10 });
+  assert.equal(documentListQuery.parse({ limit: '50' }).limit, 50);
+  for (const limit of ['0', '51', '1.5', 'abc', '']) {
+    assert.equal(documentListQuery.safeParse({ limit }).success, false);
+  }
 });

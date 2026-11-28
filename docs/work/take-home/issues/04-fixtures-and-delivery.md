@@ -63,3 +63,11 @@ The remaining item is the user's submission step:
 - Give reviewers access to the private GitHub repository, or make it public, after merging `e2e-workspace` into `main` if wanted.
 - Publish the session-log Gist.
 - Check both links in a private window.
+
+## Architecture audit, 2026-11-28
+
+Reviewed the pasted client brief and README against the working tree based on `969b4a2`, including the unstaged UI changes and new upload mutation. The monorepo, fixture seed, REST paths, Postgres/BullMQ recovery design, structured extraction, version history and review UI cover the requested architecture. Upload cards expose active and failed extraction, and the table exposes extracted versions and review progress.
+
+The brief requires verbatim model evidence. The validator accepts internal whitespace differences and stores the exact matched source substring. This is documented but remains a compatibility risk for a strict evaluator. The README also repeats the full brief despite the request for a short README, and its cleanup notes should distinguish successful staging cleanup from unhandled storage cleanup failures. The repository index does not yet include the new upload query and contains only some UI changes.
+
+`pnpm test` passed all 30 unit tests and `git diff --check HEAD` passed. This audit did not rerun the live provider or the recovery suite. Earlier Chromium evidence for the current upload cards is recorded in task 07.

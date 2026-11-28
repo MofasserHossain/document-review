@@ -54,7 +54,7 @@ The web app and the worker are separate processes. A slow or failing model never
 | `ExtractionAttempt` | Rendered prompt, raw model response, model and outcome | Every try is kept for debugging, including interrupted and failed ones |
 | `ExtractedField` | Field, typed value and exact quote, or a gap reason | Unique per version and field, so repeating an extraction can't duplicate values |
 | `FieldReview` | Decision, reviewed value, note and the review it was carried from | Kept apart from the model's value, so a correction sits beside the extraction and both stay visible |
-| `UploadDocument` | One upload attempt: staging key, status, failure reason, expiry and dismissal | A failed upload is visible and never creates a version |
+| `UploadDocument` | One upload attempt: staging key, status, failure reason, expiry and dismissal | Keeps an audit record of failed uploads, which create no version |
 
 ## Extraction and consistency
 
@@ -71,9 +71,9 @@ Postgres is the system of record. An accepted upload commits its version as `que
 | Decision | Choice | Why |
 |---|---|---|
 | API framework | Next.js route handlers | One deployable serves the UI and API from the same origin. The separate worker carries the slow, failure-prone work. |
-| Status updates | On the home page, poll the upload list every 4 seconds while an upload or its extraction is active. On a review page, poll its document every 2 seconds while extraction is active. Polling pauses in hidden tabs. A failed load keeps the last data on screen and retries every 3 seconds unless it was a 4xx. | Extraction takes seconds, and few reviewers watch one page. Polling stops when idle and needs no extra infrastructure. A database outage clears on its own, and a missing document isn't requested again. |
+| Status updates | Home fetches a page of extracted documents and separately polls lightweight processing cards every two seconds while a version is queued or extracting. It refreshes the extracted page when observed processing ends. Load or refocus Home to discover external uploads when idle. Review detail polls every two seconds during extraction. | Keeps processing visible without polling document history. |
 | Client data | Pages are Server Components, and the review page reads only the document's title on the server. Lists, statuses, fields and uploads load through TanStack Query hooks in client components. Every write refetches instead of updating optimistically. | Static markup ships no JavaScript, and a title never changes. Everything that changes during extraction and review shares one cached query per resource. The server computes progress and carry-over, so the browser never repeats those rules. |
-| Upload flow | Uploads stay above the document table with a filename and spinner through extraction. When extraction succeeds or fails, the table refreshes to show the document. An accepted revision becomes the version shown. The uploads provider in the root layout keeps an upload going when the reviewer changes pages. | The reviewer decides where to go next and can track pending uploads separately. |
+| Upload flow | The form submits a single multipart request through a React Query mutation. It shows errors inline and closes on success. An accepted PDF appears as a clickable upload card while queued or extracting, then moves to the extracted table. Failed extraction stays available on its card. A revision returns the document to the upload cards while its latest version is processed. | The reviewer can open a document as soon as its first version is accepted. |
 | Corrections | A review sits beside the model's value | Reviewers and audits can see both. The effective value is `reviewedValue`, falling back to `value`. |
 | Correction format | Checked against the field's type, then stored in the same form as an extracted value | `$1,985.00` becomes `1985.00` and `4.2%` becomes `4.2`, so a corrected value compares and exports like an extracted one. An impossible date or a non-numeric amount is rejected with a message for that type. |
 | Request validation | Zod schemas in `apps/web/src/lib/schemas.ts`, shared by every route handler and by the React Hook Form forms | One definition describes what the API accepts, and the browser shows the error the server would return before anything is sent. Malformed input returns 400 and names each failing field. Limit and state errors keep 404, 409, 410, 413 and 422. |
@@ -83,14 +83,16 @@ Postgres is the system of record. An accepted upload commits its version as `que
 | Unchanged evidence | Same field and same quote after collapsing whitespace, compared with the latest extracted earlier version | The comparison ignores position, so inserted paragraphs and reflowed layout don't break it. Gaps never carry over, because there's no evidence to compare. If the comparison is wrong, the cost is an extra review, never a trusted changed value. A failed revision is skipped, so its successor still carries reviews forward. |
 | Progress counts | Pending, approved, corrected and carried over are separate counts | A carried review counts once, as carried over. |
 | Old versions | Read-only. Reviewing a superseded version returns 409. | History stays the record that later versions carried from. |
-| Upload outcomes | Every signed or multipart upload is recorded. A failed one shows its reason until dismissed. | A rejected PDF or interrupted transfer is visible without creating a version. |
+| Upload outcomes | Signed and multipart attempts are recorded. The upload form shows the API error inline. | A rejected PDF or interrupted signed transfer creates no version. |
+
+The extracted document list returns `{ documents, nextCursor }`, defaults to 10 results and accepts integer limits from 1 to 50. Pass `nextCursor` as `cursor` to continue through documents ordered by creation time and ID. Home uses **Next** and **Previous** with a cursor history. `GET /api/documents/processing` returns queued, extracting and failed latest versions without review data.
 
 ## Verification
 
 - `pnpm verify` runs lint, typings, Knip, formatting, unit tests and the build as separate checks. Lint and typings also cover the end-to-end suite.
 - `pnpm test:e2e` runs the Playwright suite in `apps/web/e2e` through Turbo, and needs no provider key.
   - Global setup builds a uniquely named Compose project on free local ports, with real Postgres, Redis and S3-compatible storage and a deterministic model, then waits for the seeded samples. Global teardown removes the project, its volumes and its image.
-  - The 36 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
+  - The 37 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
 
   | File | Covers |
   |---|---|
@@ -100,7 +102,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
   | `revisions.spec.ts` | v2 carry-over, carry-over after a failed revision, a corrected gap returning to pending, two simultaneous revisions, 409 during extraction, read-only history |
   | `recovery.spec.ts` | A worker kill with a Redis flush and full restart, `docker compose restart` mid-extraction, duplicate jobs, a worker stop, a Redis outage, a Postgres outage and a bucket restart |
   | `validation.spec.ts` | Malformed IDs, queries and bodies, and corrections checked and stored by field type |
-  | `review-ui.spec.ts` | The server-rendered review title. Chromium checks tagged `@browser`: a walkthrough of form validation, upload cards, review, revision, history and gaps; the 404 and error pages; polling that stops when idle and pauses in a hidden tab; missing OpenAI configuration; loading and recovery for the upload list; recovery after a failed review load; `?version=` across a reload; field cards that save on their own; and an upload from another window that stays above the table until extraction finishes |
+  | `review-ui.spec.ts` | The server-rendered review title. Chromium checks tagged `@browser`: a walkthrough of form validation, upload errors, review, revision, history and gaps; the 404 and error pages; polling that stops when idle and pauses in a hidden tab; missing OpenAI configuration; recovery after a failed review load; `?version=` across a reload; field cards that save on their own; and discovery of an external upload and its clickable row through extraction |
 
 - `pnpm test:integration` runs the same suite without the `@browser` walkthrough.
   - To run one area, use `pnpm --filter @review/web e2e:test --grep recovery`.
@@ -120,7 +122,7 @@ Postgres is the system of record. An accepted upload commits its version as `que
 
 ## At 10,000 documents
 
-- Paginate the document list. Compute progress counts in SQL, or keep them on the version, instead of loading every field.
+- Index the ordering columns used for document pagination and measure the processing-list query as document volume grows.
 - Reconcile in bounded batches using a partial index on queued and expiring versions. Run several workers, all claiming through the same conditional update.
 - Rate-limit model calls per provider, and add retention policies for attempts and upload records.
 - Track queue lag, attempt duration, failure reasons and the rate of false gaps for each model.

@@ -209,3 +209,61 @@ The OpenAI configuration follow-up disables new uploads and revisions before tra
 The document list already returns Prisma-derived review counts. Review links now opt out of automatic Next.js prefetching. The production Chrome walkthrough verified that the count is visible and that neither the review route nor its detail API is requested on list load or hover. Opening a review still works.
 
 Each document row now acts as a link while retaining the document title as the keyboard focus target. The upload area keeps a server-confirmed upload visible through a failed first status refresh, then moves it to the table after extraction settles. The cross-window polling check and the Chrome walkthrough passed, including a 503 during the upload handoff and opening the review from the row’s status cell. `pnpm verify` passed for the implementation in Docker.
+
+## Upload lifecycle audit, 2026-11-28
+
+Follow-up to the home visibility and full-row click request. This supersedes the original home display and idle polling decisions above.
+
+1. An upload intent records an attempt and issues a signed URL. The browser transfers the PDF to staging. A rejected transfer has a reason and no document version.
+2. The finalize call validates and snapshots the PDF. One Postgres transaction creates the document for a new upload, inserts its queued version and marks the upload completed. A revision inserts a version under the existing document. Replaying a completed finalize returns the existing version.
+3. The worker reconciles queued versions every two seconds and uses the version ID as the BullMQ job ID. It claims a version in Postgres, parses the stored PDF, calls the configured structured extraction provider and validates evidence against that version's text. It publishes results and eligible carried reviews atomically or records an extraction failure.
+4. The home query previously used the filtered review view and relied on seeing an active upload disappear to refresh the table. An idle page could miss a transfer that started after its initial load. Home now fetches the full list, refreshes immediately on acceptance from the same page and polls both lists every four seconds while visible. The document row is clickable from acceptance onward. The transfer area shows uploads being transferred or rejected.
+
+Reviewed against base `969b4a2`, using `git diff HEAD`, this task and the repository's AGENTS.md. The diff retains the document API's existing filtered view for callers and uses the existing row link and query polling rules. No outstanding spec or standards findings in the changed code.
+
+| Criterion | Check | Expected | Actual | Status |
+|---|---|---|---|---|
+| Discover an external upload | Start a signed upload after an idle home page has loaded | Transfer appears, then its document row shows queued or extracting and eventually extracted | Chromium observed each stage against the isolated Compose stack | Passed |
+| Open the full document row | Click the extraction status cell | Opens the review URL for that document | Chromium navigated to the matching document | Passed |
+| Same-page upload and recovery | Return a 503 on the first upload-list refresh after finalization | Accepted document shows on home and stays available for review | Chromium passed the upload, correction, revision and history walkthrough. Its first run timed out on a mis-scoped test locator, which was corrected for the passing rerun | Passed |
+| Upload load errors | Inject initial and subsequent upload-list errors, then retry | Show loading, keep cached upload visible and recover | Chromium observed each state | Passed |
+
+Three focused Chromium checks passed against isolated Docker Compose with the deterministic provider. `pnpm verify` passed in that image, including the production build and 32 unit tests. The host Turbopack build hit a port-binding restriction, and the host Webpack build passed. The live provider smoke suite was not run.
+
+## Simplified browser uploads, 2026-11-28
+
+This follow-up replaces the browser progress workflow above. The form sends one multipart request through a React Query mutation using the existing document and revision endpoints. Success refreshes the document queries and closes the form on the current page. Errors stay in the form. The upload cards, progress state, root upload provider and upload-list polling are removed. The document list still shows extraction status.
+
+Source review checked the single request path, existing server validation, pending submit and query invalidation. Chromium passed the new upload and revision walkthrough, including inline errors, no redirect after a new upload and opening the document by clicking its status cell. External document discovery and the missing-provider guard also passed. `pnpm verify` passed in isolated Docker, including the production build and 30 unit tests. The default host build hit the port-binding restriction. The live provider smoke suite was not run.
+
+The form now delegates submission to a named handler in the component body. Web lint, web typings and the whitespace check passed.
+
+The localhost navigation follow-up found that the web container on port 3000 predated the multipart mutation. Rebuilt and recreated only the web service with `docker compose up -d --build --no-deps web`. Confirmed the running container includes the named submit handler and upload mutation, and that home and the document list API both return HTTP 200. The isolated Chromium upload walkthrough previously verified that home stays at `/` through upload acceptance and opens a review on a deliberate row click.
+
+## Show the queued row immediately, 2026-11-28
+
+An immediate list refetch could race the worker and return a newer status before the accepted document ever appeared as queued. After a successful home upload, the mutation now puts the server-confirmed version into the document list cache. The same row polls for authoritative status every second while queued or extracting. Home still checks every four seconds when idle to discover external uploads.
+
+Chromium verified Queued → Extracting → Extracted on the same row, successful upload staying on home, and external upload discovery. Both focused browser checks and `pnpm verify` passed in isolated Docker. The host Turbopack build hit the port-binding restriction. The tests used temporary ports.
+
+## Upload cards and extracted list, 2026-11-28
+
+Home now uses one document query for both views. Queued, extracting and failed latest versions appear as clickable upload cards. A document appears in the table when its latest version is extracted. A new revision creates a fresh queued version, runs extraction against the new PDF and preserves earlier versions. Reviewing an extracted field changes review data only. A new upload submitted from home creates a separate document even if its filename matches an existing one.
+
+Both focused Chromium checks passed in isolated Docker, including the initial queued card, its move to the extracted table, and the return to a card during version 2 extraction. Full `pnpm verify` passed in Docker. The host build hit the Turbopack port-binding restriction.
+
+## Document API page size
+
+The document list now defaults to 20 records and rejects limits outside the integer range 1–50. The server limits the Prisma query and supports an optional cursor using the last document ID. Results use creation time and ID for a deterministic order. Existing API callers still receive an array. This follow-up covers the API contract only. The home page currently requests the first page.
+
+The schema regression reproduced the missing default before the change. All 31 unit tests and full `pnpm verify` passed in Docker. The focused API test exercised page ordering, cursor continuation and HTTP 400 above the maximum. The host default build hit a sandbox port restriction, and the host Webpack build passed.
+
+## Cursor navigation and processing polling
+
+Home now reads extracted entries from a cursor page and uses cursor history for Previous. The API returns a next cursor only when more results exist, and computes review counts in SQL for the selected page. The default and maximum remain 20 and 50. The response is now an object with `documents` and `nextCursor`.
+
+The separate processing endpoint serves only card metadata. Home polls it every two seconds during active extraction and invalidates the extracted page when it observes an attempt settle. A failed card stays available through its review link and does not keep polling alive. External uploads that start while Home is idle are discovered on focus or refresh.
+
+Full `pnpm verify` passed in Docker. Focused tests passed for cursor continuation and limit validation, processing cards moving to extracted rows, revision and review flow, and browser Next and Previous navigation. The first pagination assertion included hidden mobile text and passed after comparing document links. Web lint and typings passed after that test-only correction.
+
+The document page default is now 10, with an API maximum of 50. All 14 web unit tests and the whitespace check passed.

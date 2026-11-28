@@ -1,8 +1,6 @@
 import { DocumentsTable } from '@/components/documents-table';
-import { UploadCards } from '@/components/upload-cards';
 import { UploadForm } from '@/components/upload-form';
 
-// Uploads stay above the document table until extraction finishes.
 export default function Home() {
   return (
     <main className="mx-auto max-w-6xl space-y-7 px-4 py-8 sm:px-8 sm:py-12">
@@ -15,7 +13,6 @@ export default function Home() {
         </div>
         <UploadForm />
       </header>
-      <UploadCards />
       <DocumentsTable />
     </main>
   );
