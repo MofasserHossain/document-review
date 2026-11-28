@@ -1,6 +1,6 @@
 # Document review: Lomi Labs take-home
 
-A Turborepo monorepo that takes in PDFs, extracts fields with an LLM, checks each value's quote against that PDF's text, and lets a reviewer approve or correct every value, including across revisions. Everything runs in local Docker Compose. The assignment brief at the end of [README.md](README.md#original-assignment-brief) is the contract, and [docs/work/take-home/spec.md](docs/work/take-home/spec.md) holds the agreed requirements R1–R9.
+A Turborepo monorepo that takes in PDFs, extracts fields with an LLM, checks each value's quote against that PDF's text, and lets a reviewer approve or correct every value, including across revisions. Everything runs in local Docker Compose. The [assignment brief](docs/assignment-brief.md) is the contract, and [docs/work/take-home/spec.md](docs/work/take-home/spec.md) holds the agreed requirements R1–R9.
 
 ## Rules that always apply
 

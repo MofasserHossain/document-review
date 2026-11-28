@@ -12,7 +12,7 @@
 
 ## Context
 
-A requirements audit on 2026-11-27 compared the app with the [assignment brief](../../../../README.md) and the [PDF extraction and review PRD](../spec.md). The core extraction and recovery design holds. These fixes close the remaining contract, carry-over, history, restart and evidence gaps.
+A requirements audit on 2026-11-27 compared the app with the [assignment brief](../../../assignment-brief.md) and the [PDF extraction and review PRD](../spec.md). The core extraction and recovery design holds. These fixes close the remaining contract, carry-over, history, restart and evidence gaps.
 
 ## Requirements covered
 

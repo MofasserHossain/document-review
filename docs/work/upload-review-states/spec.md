@@ -1,6 +1,6 @@
 # Upload tracking and review status
 
-The assignment's [API and recovery requirements](../../../README.md#1-api-nodejs--typescript) remain the contract. This change makes upload tracking durable and uses field decisions to show review progress.
+The assignment's [API and recovery requirements](../../assignment-brief.md#1-api-nodejs--typescript) remain the contract. This change makes upload tracking durable and uses field decisions to show review progress.
 
 | ID | Requirement |
 |---|---|

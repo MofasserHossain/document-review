@@ -2,7 +2,7 @@
 
 ## Outcome
 
-A reviewer can run the app locally, upload a text-layer PDF, verify extracted fields against their source, and review a revision without repeating work backed by unchanged evidence. The [assignment brief](../../../README.md) is the source of requirements. The original invoice and its revision provide the main acceptance walkthrough.
+A reviewer can run the app locally, upload a text-layer PDF, verify extracted fields against their source, and review a revision without repeating work backed by unchanged evidence. The [assignment brief](../../assignment-brief.md) is the source of requirements. The original invoice and its revision provide the main acceptance walkthrough.
 
 ## Requirements
 
