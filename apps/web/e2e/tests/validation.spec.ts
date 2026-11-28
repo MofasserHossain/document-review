@@ -37,17 +37,31 @@ test('rejects malformed IDs, queries and bodies with 400 and the failing fields'
   expect((await api<Rejection>(field, garbled, 400)).error).toBe('Invalid request body.');
 });
 
-test('limits the document list and continues after the supplied cursor', async () => {
-  type Page = { documents: { id: string }[]; nextCursor: string | null };
-  const { documents } = await api<Page>('/documents?limit=2');
-  expect(documents).toHaveLength(2);
+test('limits the document list and paginates in both directions', async () => {
+  type Page = { documents: { id: string }[]; nextCursor: string | null; prevCursor: string | null };
+  const { documents } = await api<Page>('/documents?limit=3');
+  expect(documents).toHaveLength(3);
   const first = await api<Page>('/documents?limit=1');
   expect(first.documents).toEqual([documents[0]]);
-  expect(first.nextCursor).toBe(documents[0].id);
-  const next = await api<Page>(`/documents?limit=1&cursor=${first.nextCursor}`);
-  expect(next.documents).toEqual([documents[1]]);
+  expect(first.prevCursor).toBeNull();
+
+  const second = await api<Page>(`/documents?limit=1&lowerCursor=${first.nextCursor}`);
+  expect(second.documents).toEqual([documents[1]]);
+  const third = await api<Page>(`/documents?limit=1&lowerCursor=${second.nextCursor}`);
+  expect(third.documents).toEqual([documents[2]]);
+
+  const back = await api<Page>(`/documents?limit=1&upperCursor=${third.prevCursor}`);
+  expect(back).toEqual(second);
+  const previousTwo = await api<Page>(`/documents?limit=2&upperCursor=${third.prevCursor}`);
+  expect(previousTwo.documents).toEqual(documents.slice(0, 2));
+  expect(previousTwo.prevCursor).toBeNull();
+  expect(previousTwo.nextCursor).toBe(documents[1].id);
+  expect(await api<Page>(`/documents?limit=1&upperCursor=${back.prevCursor}`)).toEqual(first);
+  expect(await api<Page>(`/documents?limit=1&cursor=${first.nextCursor}`)).toEqual(second);
+
   const invalid = await api<Rejection>('/documents?limit=51', undefined, 400);
   expect(invalid.issues?.map(({ path }) => path)).toEqual(['limit']);
+  await api('/documents?lowerCursor=first&upperCursor=second', undefined, 400);
 });
 
 test('checks a correction against its field type and stores it in that type', async () => {

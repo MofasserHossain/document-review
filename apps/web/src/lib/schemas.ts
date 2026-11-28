@@ -82,10 +82,18 @@ export const documentParams = z.object({ id: documentId });
 export const fieldParams = z.object({ id: uuid('field') });
 export const uploadParams = z.object({ id: uuid('upload') });
 export const versionQuery = z.object({ version: uuid('version').optional() });
-export const documentListQuery = z.object({
-  limit: z.coerce.number().int().min(1).max(50).default(10),
-  cursor: documentId.optional(),
-});
+export const documentListQuery = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(50).default(10),
+    cursor: documentId.optional(),
+    lowerCursor: documentId.optional(),
+    upperCursor: documentId.optional(),
+  })
+  .refine(
+    ({ cursor, lowerCursor, upperCursor }) =>
+      Number(Boolean(cursor)) + Number(Boolean(lowerCursor)) + Number(Boolean(upperCursor)) <= 1,
+    { error: 'Send only one pagination cursor.' },
+  );
 export const uploadListQuery = z.object({ documentId: documentId.optional() });
 
 export const documentTypeSchema = z.enum(['invoice', 'lease', 'market_report'], {

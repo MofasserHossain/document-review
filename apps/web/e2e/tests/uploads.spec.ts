@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto';
+
 import {
   api,
   baseURL,
   json,
+  settled,
   upload,
   waitFor,
   type DocumentDetail,
@@ -9,7 +12,7 @@ import {
 } from '../helpers/api';
 import { sampleBytes } from '../helpers/fixtures';
 import { signedUpload } from '../helpers/scenarios';
-import { sql } from '../helpers/stack';
+import { docker, sql } from '../helpers/stack';
 import { expect, test } from '../helpers/test';
 
 test('a signed upload is accepted once, snapshotted and safe to replay', async () => {
@@ -27,6 +30,66 @@ test('a multipart upload returns the document it created', async () => {
   expect(accepted.status).toBe('queued');
   const opened = await api<DocumentDetail>(`/documents/${accepted.id}`);
   expect(opened.currentVersion.id).toBe(accepted.currentVersion.id);
+});
+
+test('replays multipart submissions without duplicating documents or revisions', async () => {
+  const bytes = sampleBytes('invoice-001.pdf');
+  const idempotencyKey = randomUUID();
+  const [first, replay] = await Promise.all([
+    upload(bytes, { idempotencyKey }),
+    upload(bytes, { idempotencyKey }),
+  ]);
+  expect(replay.id).toBe(first.id);
+  expect(replay.currentVersion.id).toBe(first.currentVersion.id);
+  await upload(bytes, { idempotencyKey, filename: 'different.pdf', status: 409 });
+  await settled(first.id, 'extracted');
+
+  const options = {
+    path: `/documents/${first.id}/versions`,
+    idempotencyKey: randomUUID(),
+  };
+  const revision = await upload(sampleBytes('invoice-001.v2.pdf'), options);
+  await settled(first.id, 'extracted');
+  const repeated = await upload(sampleBytes('invoice-001.v2.pdf'), options);
+  expect(repeated.currentVersion.id).toBe(revision.currentVersion.id);
+  const detail = await api<DocumentDetail>(`/documents/${first.id}`);
+  expect(detail.versions.map(({ number }) => number)).toEqual([2, 1]);
+});
+
+test('sweeps unreferenced PDFs while retaining version PDFs', async () => {
+  const key = `pdf/${randomUUID()}.pdf`;
+  const stored = await upload(sampleBytes('invoice-001.pdf'));
+  const objectKey = sql(
+    `SELECT "objectKey" FROM "DocumentVersion" WHERE id = '${stored.currentVersion.id}'`,
+  );
+  const result = docker(
+    'exec',
+    '-T',
+    'worker',
+    'node',
+    '--input-type=module',
+    '-e',
+    `
+    import assert from 'node:assert/strict';
+    import { db } from '@review/core/db';
+    import { readPdf, savePdf } from '@review/core/storage';
+    import { removeOrphanedPdfs } from './src/upload-maintenance.ts';
+    const orphan = ${JSON.stringify(key)};
+    const retained = ${JSON.stringify(objectKey)};
+    try {
+      await savePdf(orphan, Buffer.from('%PDF-orphan'));
+      await removeOrphanedPdfs(new Date(0));
+      await readPdf(orphan);
+      await removeOrphanedPdfs(new Date(Date.now() + 60000));
+      await assert.rejects(readPdf(orphan), { name: 'NoSuchKey' });
+      await readPdf(retained);
+      console.log('PDF cleanup verified');
+    } finally {
+      await db.$disconnect();
+    }
+  `,
+  );
+  expect(result).toContain('PDF cleanup verified');
 });
 
 test('rejects oversized, untyped and non-PDF uploads', async () => {

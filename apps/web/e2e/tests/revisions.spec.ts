@@ -1,7 +1,7 @@
 import { api, baseURL, fieldOf, json, settled, upload, type DocumentDetail } from '../helpers/api';
 import { sampleBytes } from '../helpers/fixtures';
 import { reviewAndRevise } from '../helpers/scenarios';
-import { mockMode } from '../helpers/stack';
+import { docker, mockMode } from '../helpers/stack';
 import { expect, test } from '../helpers/test';
 
 test.afterEach(() => {
@@ -10,6 +10,62 @@ test.afterEach(() => {
 
 test('carries unchanged reviews to v2 and keeps v1 read-only', async () => {
   await reviewAndRevise(baseURL());
+});
+
+test('rejects a review waiting behind the revision document lock', async () => {
+  const invoice = await upload(sampleBytes('invoice-001.pdf'));
+  const field = (await settled(invoice.id, 'extracted')).values[0];
+  const result = docker(
+    'exec',
+    '-T',
+    'worker',
+    'node',
+    '--input-type=module',
+    '-e',
+    `
+    import assert from 'node:assert/strict';
+    import { randomUUID } from 'node:crypto';
+    import { setTimeout } from 'node:timers/promises';
+    import { db } from '@review/core/db';
+    const documentId = ${JSON.stringify(invoice.id)};
+    const fieldId = ${JSON.stringify(field.id)};
+    let review;
+    try {
+      await db.$transaction(async (tx) => {
+        await tx.$queryRaw\`SELECT id FROM "Document" WHERE id = \${documentId} FOR UPDATE\`;
+        const [{ pid }] = await tx.$queryRaw\`SELECT pg_backend_pid() AS pid\`;
+        review = fetch('http://web:3000/values/' + fieldId + '/review', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision: 'approve' }),
+          signal: AbortSignal.timeout(10000),
+        });
+        const deadline = Date.now() + 5000;
+        for (;;) {
+          const [activity] = await db.$queryRaw\`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_stat_activity
+              WHERE wait_event_type = 'Lock' AND \${pid} = ANY(pg_blocking_pids(pid))
+            ) AS blocked
+          \`;
+          if (activity.blocked) break;
+          assert.ok(Date.now() < deadline, 'review never waited for the document lock');
+          await setTimeout(50);
+        }
+        await tx.documentVersion.create({
+          data: { documentId, number: 2, filename: 'revision.pdf', objectKey: 'test/' + randomUUID(), status: 'FAILED' },
+        });
+      }, { timeout: 8000 });
+      const response = await review;
+      assert.equal(response.status, 409);
+      assert.equal(await db.fieldReview.count({ where: { fieldValueId: fieldId } }), 0);
+      console.log('Review lock verified');
+    } finally {
+      await db.$disconnect();
+    }
+  `,
+  );
+  expect(result).toContain('Review lock verified');
 });
 
 test('carries reviews from the last extracted version past a failed revision', async () => {

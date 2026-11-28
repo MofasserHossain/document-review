@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { requireExtractionConfig } from '@/lib/extraction-config';
 import { db } from '@review/core/db';
@@ -101,16 +101,44 @@ export async function acceptUpload(request: Request, targetId?: string) {
       : parseInput(documentUpload, fields);
     const filename = file.name.trim() || 'upload.pdf';
     const type = await resolveType(requested, targetId);
-    const upload = await db.uploadDocument.create({
-      data: { type, filename, targetId, size: file.size, expiresAt: uploadExpiry() },
+    const key = request.headers.get('idempotency-key');
+    if (key !== null && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(key)) {
+      throw new ApiError(400, 'Idempotency-Key must be a UUID.');
+    }
+    if (file.size > maxPdfBytes) {
+      throw new ApiError(413, 'PDF exceeds 10 MiB.');
+    }
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const data = { type, filename, targetId, size: file.size, expiresAt: uploadExpiry() };
+    if (key === null) {
+      const upload = await db.uploadDocument.create({ data });
+      return recordingFailure(upload.id, async () =>
+        publicUpload(await acceptPdf(bytes, filename, type, targetId, upload.id)),
+      );
+    }
+
+    const id = key.toLowerCase();
+    const requestHash = createHash('sha256')
+      .update(JSON.stringify([targetId ?? null, type, filename]))
+      .update(bytes)
+      .digest('hex');
+    await db.uploadDocument.createMany({
+      data: { ...data, id, requestHash },
+      skipDuplicates: true,
     });
-    return recordingFailure(upload.id, async () => {
-      if (file.size > maxPdfBytes) {
-        throw new ApiError(413, 'PDF exceeds 10 MiB.');
-      }
-      const bytes = Buffer.from(await file.arrayBuffer());
-      return publicUpload(await acceptPdf(bytes, filename, type, targetId, upload.id));
+    const upload = await db.uploadDocument.findUniqueOrThrow({
+      where: { id },
+      include: { version: true },
     });
+    if (upload.requestHash !== requestHash) {
+      throw new ApiError(409, 'This upload key belongs to a different submission.');
+    }
+    if (upload.version) {
+      return publicUpload(upload.version);
+    }
+    return recordingFailure(id, async () =>
+      publicUpload(await acceptPdf(bytes, filename, type, targetId, id)),
+    );
   }
 
   const { uploadId } = parseInput(finalizeBody, await readJson(request));
@@ -118,7 +146,7 @@ export async function acceptUpload(request: Request, targetId?: string) {
     where: { id: uploadId },
     include: { version: true },
   });
-  if (!intent || intent.targetId !== (targetId ?? null)) {
+  if (!intent?.stagingKey || intent.targetId !== (targetId ?? null)) {
     throw new ApiError(404, 'Upload not found.');
   }
   if (intent.version) {
@@ -128,7 +156,7 @@ export async function acceptUpload(request: Request, targetId?: string) {
     throw new ApiError(410, intent.failure ?? 'This upload failed.');
   }
   requireExtractionConfig();
-  const stagingKey = intent.stagingKey ?? `staging/${intent.id}`;
+  const stagingKey = intent.stagingKey;
   let accepted;
   try {
     accepted = await recordingFailure(intent.id, async () => {
@@ -191,10 +219,13 @@ async function acceptPdf(
         // The client or the expiry sweep may have failed this upload after the checks above.
         const upload = await tx.uploadDocument.findUniqueOrThrow({
           where: { id: uploadIntentId },
-          select: { status: true, failure: true },
+          select: { status: true, failure: true, expiresAt: true },
         });
         if (upload.status === 'FAILED') {
           throw new ApiError(410, upload.failure ?? 'This upload failed.');
+        }
+        if (upload.expiresAt.getTime() + 30_000 <= Date.now()) {
+          throw new ApiError(410, 'Upload expired.');
         }
       }
       let documentId = targetId;

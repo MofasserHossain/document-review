@@ -83,3 +83,14 @@ Full `pnpm verify` passed in Docker. Three focused integration tests passed cove
 Source review distinguishes a Redis-only interruption from a lost worker. Redis alone cannot clear or invalidate a live Postgres claim. A live processor can publish through Postgres even if BullMQ cannot acknowledge the job. A lost or expired claim is requeued by reconciliation, and a late delivery cannot claim an already extracted version. Web or Postgres fetch errors leave the last known home status on screen with the existing load error.
 
 The recovery suite covers worker kill plus Redis flush and restart, graceful worker stop, Redis unavailable before acceptance, and API recovery after Postgres downtime. It does not directly cover flushing Redis with the worker still active or interrupting Postgres during result publication. Those cases were reviewed from source. No runtime change was made.
+
+### Reliability fixes after PR #4
+
+- Review writes now lock the parent document in the same transaction as the supersession check and review save. An integration test holds the lock, commits a newer version, and verifies that the waiting review returns 409 and writes no decision.
+- Expired uploads and orphan storage cleanup now run on independent schedules outside extraction dispatch. Existing Redis outage and upload-expiry checks still pass.
+- Multipart uploads accept an optional UUID `Idempotency-Key`. The browser reuses its key for network or server errors within the same upload dialog. Postgres deduplicates the upload attempt, and its row lock prevents duplicate accepted versions. The request fingerprint rejects a key reused for different input. Concurrent initial submissions, replay after revision extraction and mismatched reuse passed in Docker.
+- The orphan sweep lists final PDF keys in storage pages, enforces a 24-hour grace period and checks for a committed version reference before deletion. Finalization checks the upload expiry within its transaction to prevent a stale upload from later claiming a swept object. The integration check verified that the sweep deletes an orphan and retains an accepted PDF.
+
+Full `pnpm verify` passed in Docker, and all six focused integration tests passed. The host build hit the sandbox port-binding restriction. Work is on `harden-upload-and-review-recovery`, based on synced main at `4de893c`.
+
+Full `pnpm test:e2e` with Chromium and isolated Docker Compose passed all 40 tests. The initial full run passed 39 and exposed a browser test that assumed older seeded documents stayed on page one. The walkthrough now uses a visible document for its hover check and paginates to reach the seeded report. Web lint and typings passed after the test adjustment. The suite uses the deterministic model provider.

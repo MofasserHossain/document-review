@@ -24,7 +24,7 @@ export function ExtractionFailure({
       )}
       {retryable && (
         <Button disabled={retry.isPending} onClick={() => retry.mutate()}>
-          Retry extraction
+          {retry.isPending ? 'Retrying…' : 'Retry extraction'}
         </Button>
       )}
     </div>

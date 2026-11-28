@@ -3,6 +3,7 @@
 import { useId } from 'react';
 
 import { SelectField } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
 import { UploadForm } from '@/components/upload-form';
 import { selectVersion } from '@/hooks/use-selected-version';
 import { isExtracting } from '@/lib/polling';
@@ -12,7 +13,10 @@ import { useDocument } from '@/queries/documents';
 // extracting. Choosing the current version drops the parameter from the URL.
 export function VersionControls({ documentId }: { documentId: string }) {
   const controlId = useId();
-  const { data: detail } = useDocument(documentId);
+  const { data: detail, isPending, isPlaceholderData } = useDocument(documentId);
+  if (isPending) {
+    return <Skeleton className="h-9 w-64" />;
+  }
   if (!detail) {
     return null;
   }
@@ -31,7 +35,10 @@ export function VersionControls({ documentId }: { documentId: string }) {
           }))}
         />
       </div>
-      <UploadForm documentId={documentId} disabled={isExtracting(detail.currentVersion.status)} />
+      <UploadForm
+        documentId={documentId}
+        disabled={isPlaceholderData || isExtracting(detail.currentVersion.status)}
+      />
     </div>
   );
 }

@@ -2,26 +2,22 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Dialog } from 'radix-ui';
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 
 import { Button } from '@/components/ui/button';
 import { SelectField } from '@/components/ui/select';
 import { selectVersion } from '@/hooks/use-selected-version';
-import { uploadFormSchema } from '@/lib/schemas';
-import { useExtractionConfig, useUploadPdf } from '@/queries/uploads';
+import { RequestError } from '@/lib/http';
+import { uploadFormSchema, type DocumentType } from '@/lib/schemas';
+import { useUploadPdf } from '@/queries/uploads';
 import { maxPdfPages } from '@review/core/pdf-limits';
 
 const errorClass = 'text-sm text-red-700';
 
 export function UploadForm({ disabled, documentId }: { disabled?: boolean; documentId?: string }) {
   const uploadPdf = useUploadPdf(documentId);
-  const config = useExtractionConfig();
-  const configId = useId();
-  const configError = config.error
-    ? 'Could not check OpenAI configuration. Reload the page to try again.'
-    : config.data?.error;
-  const uploadDisabled = disabled || uploadPdf.isPending || !config.data || Boolean(configError);
+  const uploadDisabled = disabled || uploadPdf.isPending;
   const typeId = useId();
   const typeErrorId = useId();
   const fileErrorId = useId();
@@ -32,6 +28,7 @@ export function UploadForm({ disabled, documentId }: { disabled?: boolean; docum
     reset,
     formState: { errors },
   } = useForm({ resolver: zodResolver(uploadFormSchema), defaultValues: { type: 'invoice' } });
+  const submission = useRef<{ file: File; type: DocumentType; key: string } | null>(null);
   const file = useWatch({ control, name: 'file' });
 
   function submitUpload(event: FormEvent<HTMLFormElement>) {
@@ -39,11 +36,20 @@ export function UploadForm({ disabled, documentId }: { disabled?: boolean; docum
       if (uploadDisabled) {
         return;
       }
-      uploadPdf.mutate(upload, {
+      if (submission.current?.file !== upload.file || submission.current.type !== upload.type) {
+        submission.current = { ...upload, key: crypto.randomUUID() };
+      }
+      uploadPdf.mutate(submission.current, {
+        onError: (error) => {
+          if (error instanceof RequestError && error.status < 500) {
+            submission.current = null;
+          }
+        },
         onSuccess: () => {
           if (documentId) {
             selectVersion(undefined);
           }
+          submission.current = null;
           setOpen(false);
           reset();
         },
@@ -52,24 +58,6 @@ export function UploadForm({ disabled, documentId }: { disabled?: boolean; docum
   }
 
   const title = documentId ? 'Upload revision' : 'Upload PDF';
-  if (config.isPending || configError) {
-    return (
-      <div className="space-y-2">
-        <Button disabled aria-describedby={configId}>
-          {title}
-        </Button>
-        {configError ? (
-          <p id={configId} role="alert" className={errorClass}>
-            {configError}
-          </p>
-        ) : (
-          <output id={configId} className="block text-sm text-muted-foreground">
-            Checking OpenAI configuration…
-          </output>
-        )}
-      </div>
-    );
-  }
   return (
     <Dialog.Root
       open={open}
@@ -77,6 +65,7 @@ export function UploadForm({ disabled, documentId }: { disabled?: boolean; docum
         if (uploadPdf.isPending) {
           return;
         }
+        submission.current = null;
         setOpen(next);
         reset();
         uploadPdf.reset();
@@ -169,7 +158,9 @@ export function UploadForm({ disabled, documentId }: { disabled?: boolean; docum
                   Cancel
                 </Button>
               </Dialog.Close>
-              <Button disabled={uploadDisabled}>{title}</Button>
+              <Button disabled={uploadDisabled}>
+                {uploadPdf.isPending ? 'Uploading…' : title}
+              </Button>
             </div>
           </form>
         </Dialog.Content>

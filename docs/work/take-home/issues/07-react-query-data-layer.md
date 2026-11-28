@@ -267,3 +267,21 @@ The separate processing endpoint serves only card metadata. Home polls it every 
 Full `pnpm verify` passed in Docker. Focused tests passed for cursor continuation and limit validation, processing cards moving to extracted rows, revision and review flow, and browser Next and Previous navigation. The first pagination assertion included hidden mobile text and passed after comparing document links. Web lint and typings passed after that test-only correction.
 
 The document page default is now 10, with an API maximum of 50. All 14 web unit tests and the whitespace check passed.
+
+## Flat Home list
+
+Home renders one paginated row per document ID for every extraction state. The version has its own column, and queued and extracting versions share the Processing label. A revision updates the same row, and review detail still exposes earlier versions. The list API now uses Prisma `findMany` with a latest-version include because it no longer filters by version status before pagination. The lightweight endpoint still drives refreshes when processing settles.
+
+Full `pnpm verify` passed in Docker. Four focused integration checks passed for the API cursor, browser Next and Previous navigation, in-place processing and revision status, and the upload and review walkthrough. The host Turbopack build hit the sandbox port-binding restriction.
+
+The document route now delegates cursor query arguments, page trimming and next-cursor calculation to `withCursorPagination`. Previous continues to use Home’s cursor history. Web lint, typings and all 14 web unit tests passed. The focused API pagination test passed in Docker. The root verification passed through unit tests before the host Turbopack port-binding restriction.
+
+The cursor helper now returns both directions. Home sends `lowerCursor` for Next and `upperCursor` for Previous. The API still accepts legacy `cursor` for forward paging. Browser navigation and the API test passed in Docker, including backward ordering and page boundaries. Root verification passed through unit tests before the host Turbopack port restriction.
+
+## Loading feedback
+
+Home shows skeleton rows on its first load and keeps the previous rows visible with a loading message during cursor navigation. The review page shows field, status, control and PDF placeholders while detail loads. Version switches temporarily replace the prior version's fields with placeholders, which also prevents edits to stale fields. The PDF keeps its placeholder until the iframe loads. Upload, approve, correction and retry buttons show their own pending labels. Background refetches keep active content visible.
+
+Full `pnpm verify` passed in Docker. Five focused Chromium tests passed, including held list, review, PDF and version requests, field-level pending states, pagination and the upload walkthrough. The host default build hit its sandbox port-binding restriction.
+
+Removed the preflight configuration endpoint and query. The existing upload and revision endpoints enforce configuration on submit and the dialog displays the returned error. Two Chromium checks passed in Docker for missing configuration and normal uploads, and full `pnpm verify` passed in the Docker image.

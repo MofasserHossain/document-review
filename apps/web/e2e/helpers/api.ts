@@ -74,12 +74,32 @@ export function json(body: unknown): RequestInit {
 // Multipart upload, the API contract's `type + file` form.
 export function upload(
   bytes: Uint8Array,
-  { path = '/documents', type = 'invoice', status = 202, filename = 'test.pdf' } = {},
+  {
+    path = '/documents',
+    type = 'invoice',
+    status = 202,
+    filename = 'test.pdf',
+    idempotencyKey,
+  }: {
+    path?: string;
+    type?: string;
+    status?: number;
+    filename?: string;
+    idempotencyKey?: string;
+  } = {},
 ) {
   const body = new FormData();
   body.set('type', type);
   body.set('file', new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }), filename);
-  return api<Accepted>(path, { method: 'POST', body }, status);
+  return api<Accepted>(
+    path,
+    {
+      method: 'POST',
+      body,
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+    },
+    status,
+  );
 }
 
 export async function waitFor<T>(

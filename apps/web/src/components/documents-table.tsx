@@ -6,6 +6,8 @@ import { useState } from 'react';
 import { ExtractionStatus } from '@/components/extraction-status';
 import { ReviewStatus } from '@/components/review-status';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import type { PageCursors } from '@/lib/cursor-pagination';
 import { isExtracting } from '@/lib/polling';
 import { useDocuments, useProcessingDocuments } from '@/queries/documents';
 
@@ -19,13 +21,13 @@ function documentTypeLabel(type: string) {
 // Each document with its latest version's extraction status and review progress. The list keeps
 // its last rows when a load fails, and shows the error above them.
 export function DocumentsTable() {
-  const [cursors, setCursors] = useState<string[]>([]);
-  const { data, error, isPending, isPlaceholderData } = useDocuments(cursors.at(-1));
+  const [cursors, setCursors] = useState<PageCursors>();
+  const { data, error, isPending, isPlaceholderData } = useDocuments(cursors);
   const processing = useProcessingDocuments();
-  const extracted = data?.documents ?? [];
-  const uploads = processing.data ?? [];
+  const documents = data?.documents ?? [];
   const loadError = error ?? processing.error;
   const nextCursor = data?.nextCursor;
+  const prevCursor = data?.prevCursor;
   return (
     <>
       {loadError && (
@@ -33,39 +35,29 @@ export function DocumentsTable() {
           {loadError.message}
         </p>
       )}
-      {isPending && <output className="text-sm text-muted-foreground">Loading documents…</output>}
+      {isPending && (
+        <div className="divide-y rounded-xl border bg-white" aria-busy="true">
+          <output className="sr-only">Loading documents…</output>
+          {[1, 2, 3, 4].map((row) => (
+            <div key={row} className="flex items-center gap-6 px-4 py-4">
+              <div className="flex-1 space-y-2">
+                <Skeleton className="h-4 w-1/2" />
+                <Skeleton className="h-3 w-20" />
+              </div>
+              <Skeleton className="h-4 w-9" />
+              <Skeleton className="h-5 w-20" />
+              <Skeleton className="hidden h-5 w-28 md:block" />
+            </div>
+          ))}
+        </div>
+      )}
       {data?.documents.length === 0 && (
         <p className="rounded-xl border bg-white p-6 text-sm text-muted-foreground">
           No documents yet.
         </p>
       )}
-      {uploads.length > 0 && (
-        <ul aria-label="Uploads" className="space-y-2">
-          {uploads.map((doc) => {
-            return (
-              <li key={doc.id}>
-                <Link
-                  href={`/review/${doc.id}`}
-                  prefetch={false}
-                  className="flex items-center justify-between gap-3 rounded-lg border bg-white px-4 py-3 text-sm hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  <div className="min-w-0">
-                    <p className="font-medium wrap-break-word">{doc.title}</p>
-                    <p className="text-xs text-muted-foreground">Version {doc.number}</p>
-                  </div>
-                  {isExtracting(doc.status) ? (
-                    <span className="text-muted-foreground">Processing</span>
-                  ) : (
-                    <ExtractionStatus status={doc.status} />
-                  )}
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {extracted.length > 0 && (
-        <div className="overflow-x-auto rounded-xl border bg-white">
+      {documents.length > 0 && (
+        <div aria-busy={isPlaceholderData} className="overflow-x-auto rounded-xl border bg-white">
           <table
             className="w-full border-collapse text-left text-sm"
             aria-label="Uploaded documents"
@@ -87,7 +79,7 @@ export function DocumentsTable() {
               </tr>
             </thead>
             <tbody className="divide-y">
-              {extracted.map((doc) => {
+              {documents.map((doc) => {
                 const version = doc.versions[0];
                 return (
                   <tr key={doc.id} className="relative focus-within:bg-muted/40 hover:bg-muted/40">
@@ -108,7 +100,12 @@ export function DocumentsTable() {
                       {version ? `v${version.number}` : '—'}
                     </td>
                     <td className="px-4 py-3">
-                      {version && <ExtractionStatus status={version.status} />}
+                      {version &&
+                        (isExtracting(version.status) ? (
+                          <span className="text-muted-foreground">Processing</span>
+                        ) : (
+                          <ExtractionStatus status={version.status} />
+                        ))}
                       {version?.status === 'extracted' && (
                         <div className="mt-1 md:hidden">
                           <ReviewStatus progress={version.progress} />
@@ -129,12 +126,19 @@ export function DocumentsTable() {
           </table>
         </div>
       )}
-      {(cursors.length > 0 || nextCursor) && (
+      {(prevCursor || nextCursor) && (
         <nav aria-label="Document pages" className="flex items-center justify-end gap-2">
+          {isPlaceholderData && (
+            <output className="mr-auto text-sm text-muted-foreground">Loading page…</output>
+          )}
           <Button
             variant="outline"
-            disabled={isPlaceholderData || cursors.length === 0}
-            onClick={() => setCursors((history) => history.slice(0, -1))}
+            disabled={isPlaceholderData || !prevCursor}
+            onClick={() => {
+              if (prevCursor) {
+                setCursors({ upperCursor: prevCursor });
+              }
+            }}
           >
             Previous
           </Button>
@@ -143,7 +147,7 @@ export function DocumentsTable() {
             disabled={isPlaceholderData || !nextCursor}
             onClick={() => {
               if (nextCursor) {
-                setCursors((history) => [...history, nextCursor]);
+                setCursors({ lowerCursor: nextCursor });
               }
             }}
           >

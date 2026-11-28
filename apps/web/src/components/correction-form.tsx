@@ -87,7 +87,7 @@ export function CorrectionForm({
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button disabled={saving}>Save correction</Button>
+        <Button disabled={saving}>{saving ? 'Saving…' : 'Save correction'}</Button>
         <Button type="button" variant="outline" disabled={saving} onClick={onCancel}>
           Cancel
         </Button>
