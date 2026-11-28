@@ -6,7 +6,7 @@
     "start": "next start",
     "lint": "oxlint --type-aware --deny-warnings src e2e",
     "typings": "next typegen && tsc --noEmit && tsc --noEmit -p e2e",
-    "test": "node --test src/lib/*.test.ts",
+    "test": "node --test 'src/**/*.test.ts'",
     "knip": "cd ../.. && knip --workspace apps/web",
     "format:check": "oxfmt --check .",
     "format:fix": "oxfmt .",
