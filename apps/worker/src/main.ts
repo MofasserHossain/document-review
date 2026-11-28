@@ -3,6 +3,7 @@ import { db } from '@review/core/db';
 import { createExtractionProcessor } from './extraction/processor.ts';
 import { startQueueWorker } from './queue-worker.ts';
 import { startQueueReconciliation } from './reconcile-queue.ts';
+import { startUploadMaintenance } from './upload-maintenance.ts';
 
 const apiKey = process.env.OPENAI_API_KEY ?? '';
 if (!apiKey) {
@@ -22,7 +23,10 @@ const extraction = startQueueWorker<{ versionId: string }>({
 
 const stopReconciliation = startQueueReconciliation(extraction.queue);
 
+const stopUploadMaintenance = startUploadMaintenance();
+
 async function shutdown() {
+  stopUploadMaintenance();
   stopReconciliation();
   processor.stop();
   await extraction.close();

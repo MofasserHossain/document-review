@@ -10,7 +10,7 @@ A local PDF extraction and review app for invoices, leases and market reports. A
 4. Open the invoice. Its five fields sit beside the PDF, each with its source quote. Approve or correct all five.
 5. Use **Upload revision** to upload `fixtures/documents/invoice-001.v2.pdf`. Three reviews carry over. The due date and total return to pending, with their version 1 values and reviews shown beside them.
 
-Without a key, the app blocks new uploads and extraction retries and shows setup instructions. Queued extraction waits for the worker. After setting the key in `.env`, run `docker compose up -d web worker` and reload the page. Uploads over 10 MiB are rejected. The worker sends all pages of a text-layer PDF in one request, up to 50 pages, 1 MiB of text and 15 seconds of parsing. A PDF beyond these limits, or with no readable text, fails with a specific message.
+Without a key, upload submissions and extraction retries return setup instructions. Queued extraction waits for the worker. After setting the key in `.env`, run `docker compose up -d web worker` and reload the page. Uploads over 10 MiB are rejected. The worker sends all pages of a text-layer PDF in one request, up to 50 pages, 1 MiB of text and 15 seconds of parsing. A PDF beyond these limits, or with no readable text, fails with a specific message.
 
 To reset local data, run `docker compose down -v`. It deletes the `take-home-assignment_postgres` and `take-home-assignment_bucket` volumes: every document, version, review, extraction attempt, upload record and stored PDF. The next `docker compose up` migrates an empty database and seeds the three samples again. Migrations are additive, so an existing database upgrades in place without a reset.
 
@@ -66,14 +66,16 @@ Postgres is the system of record. An accepted upload commits its version as `que
 - **Restart:** stopping the worker alone sends SIGTERM. The worker aborts its model call and returns the version to `queued` at once. `docker compose restart` stops Postgres at the same moment, so that hand-back usually can't be written, and a killed worker can't write it at all. In both cases the 30-second lease expires and the reconciler requeues the version. In a live check, an invoice interrupted by `docker compose restart` was extracted 33 seconds after upload. An attempt that runs longer than three minutes fails.
 - **Redis loss:** after a flush or an outage, the next pass re-enqueues queued versions from Postgres. Extracted values, reviews and visible failures are unaffected.
 
+Upload expiry and storage cleanup run independently of extraction dispatch. The worker sweeps final PDF objects older than 24 hours and deletes them only if no version references their storage key. Multipart clients can send a UUID in `Idempotency-Key` and reuse it for a retry of the same submission. Replaying an accepted request returns its existing version, and reusing the key for another PDF or target returns 409. The browser reuses the key when retrying a network or server error within the same dialog.
+
 ## Decisions
 
 | Decision | Choice | Why |
 |---|---|---|
 | API framework | Next.js route handlers | One deployable serves the UI and API from the same origin. The separate worker carries the slow, failure-prone work. |
-| Status updates | Home fetches a page of extracted documents and separately polls lightweight processing cards every two seconds while a version is queued or extracting. It refreshes the extracted page when observed processing ends. Load or refocus Home to discover external uploads when idle. Review detail polls every two seconds during extraction. | Keeps processing visible without polling document history. |
+| Status updates | Home fetches one cursor page of documents. A separate lightweight query polls every two seconds while a version is queued or extracting and refreshes the document page when processing settles. Load or refocus Home to discover external uploads when idle. Review detail polls every two seconds during extraction. | Keeps status current without polling document history. |
 | Client data | Pages are Server Components, and the review page reads only the document's title on the server. Lists, statuses, fields and uploads load through TanStack Query hooks in client components. Every write refetches instead of updating optimistically. | Static markup ships no JavaScript, and a title never changes. Everything that changes during extraction and review shares one cached query per resource. The server computes progress and carry-over, so the browser never repeats those rules. |
-| Upload flow | The form submits a single multipart request through a React Query mutation. It shows errors inline and closes on success. An accepted PDF appears as a clickable upload card while queued or extracting, then moves to the extracted table. Failed extraction stays available on its card. A revision returns the document to the upload cards while its latest version is processed. | The reviewer can open a document as soon as its first version is accepted. |
+| Upload flow | The form submits one multipart request through a React Query mutation. It shows errors inline and closes on success. The flat document list shows one row per document. The version and status columns update on that row as the current version changes. | Keeps the document in the same list from acceptance through review. |
 | Corrections | A review sits beside the model's value | Reviewers and audits can see both. The effective value is `reviewedValue`, falling back to `value`. |
 | Correction format | Checked against the field's type, then stored in the same form as an extracted value | `$1,985.00` becomes `1985.00` and `4.2%` becomes `4.2`, so a corrected value compares and exports like an extracted one. An impossible date or a non-numeric amount is rejected with a message for that type. |
 | Request validation | Zod schemas in `apps/web/src/lib/schemas.ts`, shared by every route handler and by the React Hook Form forms | One definition describes what the API accepts, and the browser shows the error the server would return before anything is sent. Malformed input returns 400 and names each failing field. Limit and state errors keep 404, 409, 410, 413 and 422. |
@@ -85,14 +87,14 @@ Postgres is the system of record. An accepted upload commits its version as `que
 | Old versions | Read-only. Reviewing a superseded version returns 409. | History stays the record that later versions carried from. |
 | Upload outcomes | Signed and multipart attempts are recorded. The upload form shows the API error inline. | A rejected PDF or interrupted signed transfer creates no version. |
 
-The extracted document list returns `{ documents, nextCursor }`, defaults to 10 results and accepts integer limits from 1 to 50. Pass `nextCursor` as `cursor` to continue through documents ordered by creation time and ID. Home uses **Next** and **Previous** with a cursor history. `GET /api/documents/processing` returns queued, extracting and failed latest versions without review data.
+The document list returns `{ documents, nextCursor, prevCursor }`, defaults to 10 results and accepts integer limits from 1 to 50. Pass `nextCursor` as `lowerCursor` or `prevCursor` as `upperCursor`. Home uses these API cursors for **Next** and **Previous**. Documents are ordered by creation time and ID. `GET /api/documents/processing` returns queued, extracting and failed latest versions without review data for status tracking.
 
 ## Verification
 
 - `pnpm verify` runs lint, typings, Knip, formatting, unit tests and the build as separate checks. Lint and typings also cover the end-to-end suite.
 - `pnpm test:e2e` runs the Playwright suite in `apps/web/e2e` through Turbo, and needs no provider key.
   - Global setup builds a uniquely named Compose project on free local ports, with real Postgres, Redis and S3-compatible storage and a deterministic model, then waits for the seeded samples. Global teardown removes the project, its volumes and its image.
-  - The 37 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
+  - The 41 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
 
   | File | Covers |
   |---|---|
@@ -102,7 +104,7 @@ The extracted document list returns `{ documents, nextCursor }`, defaults to 10 
   | `revisions.spec.ts` | v2 carry-over, carry-over after a failed revision, a corrected gap returning to pending, two simultaneous revisions, 409 during extraction, read-only history |
   | `recovery.spec.ts` | A worker kill with a Redis flush and full restart, `docker compose restart` mid-extraction, duplicate jobs, a worker stop, a Redis outage, a Postgres outage and a bucket restart |
   | `validation.spec.ts` | Malformed IDs, queries and bodies, and corrections checked and stored by field type |
-  | `review-ui.spec.ts` | The server-rendered review title. Chromium checks tagged `@browser`: a walkthrough of form validation, upload errors, review, revision, history and gaps; the 404 and error pages; polling that stops when idle and pauses in a hidden tab; missing OpenAI configuration; recovery after a failed review load; `?version=` across a reload; field cards that save on their own; and discovery of an external upload and its clickable row through extraction |
+  | `review-ui.spec.ts` | The server-rendered review title. Chromium checks tagged `@browser`: a walkthrough of form validation, upload errors, review, revision, history and gaps; the 404 and error pages; polling that stops when idle and pauses in a hidden tab; missing OpenAI configuration; recovery after a failed review load; `?version=` across a reload; field cards that save on their own; and discovery of an external upload and its clickable row through extraction and revision |
 
 - `pnpm test:integration` runs the same suite without the `@browser` walkthrough.
   - To run one area, use `pnpm --filter @review/web e2e:test --grep recovery`.
@@ -116,7 +118,7 @@ The extracted document list returns `{ documents, nextCursor }`, defaults to 10 
 - Prefetch the document list and detail on the server and hand them to TanStack Query with `HydrationBoundary`, so the first paint has data. The route handlers' Prisma queries would move into shared server functions.
 - Give the model a per-field structured-output schema, so the provider enforces each value's type.
 - Move the document and field type definitions into `packages/core`. Today the web schemas and the worker's extraction schema each declare them.
-- Clean up a staged file that is replaced after finalization, and a stored PDF whose upload transaction failed.
+- Retry staging deletions that fail after upload finalization or expiry.
 - Keep a history of review decisions. Today a new decision replaces the previous one on the same field.
 - On shutdown, retry the hand-back until Postgres returns, and log it when the hand-back fails. Then `docker compose restart` would requeue interrupted work in seconds instead of after the lease. Today a failed hand-back is silent.
 

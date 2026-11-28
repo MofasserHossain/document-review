@@ -71,7 +71,7 @@ export function FieldCard({ field, readOnly }: { field: Field; readOnly: boolean
               disabled={saving}
               onClick={() => review.mutate({ decision: 'approve' })}
             >
-              Approve
+              {saving ? 'Approving…' : 'Approve'}
             </Button>
           )}
           <Button

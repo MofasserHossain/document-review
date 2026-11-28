@@ -112,7 +112,7 @@ test(
 );
 
 test(
-  'missing OpenAI configuration blocks uploads before transfer',
+  'missing OpenAI configuration appears in the upload dialog on submit',
   { tag: '@browser' },
   async ({ page }) => {
     process.env.E2E_EXTRACTION_CONFIGURED = '0';
@@ -120,12 +120,19 @@ test(
       docker('up', '-d', '--no-deps', 'web');
       await waitForWeb();
       const before = sql('SELECT count(*) FROM "UploadDocument"');
-      await page.goto(baseURL());
-      await expect(page.getByRole('button', { name: 'Upload PDF' })).toBeDisabled();
-      await expect(pageAlerts(page)).toContainText('Set OPENAI_API_KEY');
-      await page.goto(reviewURL('doc-invoice-001'));
-      await expect(page.getByRole('button', { name: 'Upload revision' })).toBeDisabled();
-      await expect(pageAlerts(page)).toContainText('docker compose up -d web worker');
+      for (const { url, title } of [
+        { url: baseURL(), title: 'Upload PDF' },
+        { url: reviewURL('doc-invoice-001'), title: 'Upload revision' },
+      ]) {
+        await page.goto(url);
+        await page.getByRole('button', { name: title }).click();
+        const dialog = page.getByRole('dialog', { name: title });
+        await expect(dialog.getByRole('alert')).toHaveCount(0);
+        await dialog.getByLabel('PDF file').setInputFiles(samplePath('invoice-001.pdf'));
+        await dialog.getByRole('button', { name: title }).click();
+        await expect(dialog.getByRole('alert')).toContainText('Set OPENAI_API_KEY');
+        await expect(dialog).toBeVisible();
+      }
 
       const rejected = await api<{ error: string }>(
         '/api/upload-intents',
@@ -141,6 +148,39 @@ test(
       docker('up', '-d', '--no-deps', 'web');
       await waitForWeb();
     }
+  },
+);
+
+test(
+  'shows loading placeholders until the list, review and PDF are ready',
+  { tag: '@browser' },
+  async ({ page }) => {
+    const releaseList = await holdRequests(page, '**/api/documents');
+    await page.goto(baseURL());
+    try {
+      await expect(page.getByText('Loading documents…', { exact: true })).toBeVisible();
+      await expect(page.getByRole('table')).toHaveCount(0);
+    } finally {
+      releaseList();
+    }
+    await expect(page.getByRole('table', { name: 'Uploaded documents' })).toBeVisible();
+
+    const releaseDetail = await holdRequests(page, '**/api/documents/doc-invoice-001');
+    const releasePdf = await holdRequests(page, '**/api/documents/doc-invoice-001/pdf?**');
+    await page.goto(reviewURL('doc-invoice-001'));
+    const pdf = page.getByRole('region', { name: 'Source PDF' });
+    try {
+      await expect(page.getByText('Loading document…', { exact: true })).toBeVisible();
+      await expect(pdf).toBeVisible();
+      await expect(page.getByRole('article')).toHaveCount(0);
+      releaseDetail();
+      await expect(pdf.getByText('Loading source PDF…', { exact: true })).toBeVisible();
+      await expect(page.getByRole('article')).toHaveCount(5);
+    } finally {
+      releaseDetail();
+      releasePdf();
+    }
+    await expect(pdf.getByText('Loading source PDF…', { exact: true })).toHaveCount(0);
   },
 );
 
@@ -175,24 +215,19 @@ test(
     const filename = `browser-elsewhere-${Date.now()}.pdf`;
     const accepted = await upload(sampleBytes('invoice-001.pdf'), { filename });
     const row = table.getByRole('row').filter({ hasText: filename });
-    const card = page
-      .getByRole('list', { name: 'Uploads' })
-      .getByRole('listitem')
-      .filter({ hasText: filename });
     await page.reload();
-    await expect(card).toContainText('Processing', { timeout: 6500 });
-    await expect(row).toHaveCount(0);
+    await expect(row.getByRole('cell', { name: 'Processing' })).toBeVisible({ timeout: 6500 });
+    await expect(row).toHaveCount(1);
     await settled(accepted.id, 'extracted', 20);
     await expect(row).toContainText('Extracted', { timeout: 6500 });
-    await expect(card).toHaveCount(0);
     await upload(sampleBytes('invoice-001.v2.pdf'), {
       path: `/documents/${accepted.id}/versions`,
     });
     await page.reload();
-    await expect(card).toContainText('Version 2', { timeout: 6500 });
-    await expect(row).toHaveCount(0);
+    await expect(row.getByRole('cell', { name: 'v2', exact: true })).toBeVisible();
+    await expect(row.getByRole('cell', { name: 'Processing' })).toBeVisible();
+    await expect(row).toHaveCount(1);
     await expect(row).toContainText('Extracted', { timeout: 20000 });
-    await expect(card).toHaveCount(0);
     await row.getByRole('cell', { name: 'Extracted' }).click({ force: true });
     await expect(page).toHaveURL(new URL(`/review/${accepted.id}`, baseURL()).href);
   },
@@ -249,8 +284,18 @@ test(
     await page.goto(reviewURL(first.id));
     await page.getByTitle('Source PDF version 2').waitFor();
 
+    const releaseVersion = await holdRequests(
+      page,
+      `**/api/documents/${first.id}?version=${first.currentVersion.id}`,
+    );
     await page.getByRole('combobox', { name: 'Version' }).click();
     await page.getByRole('option', { name: 'Version 1', exact: true }).click();
+    try {
+      await expect(page.getByText('Loading version…', { exact: true })).toBeVisible();
+      await expect(page.getByRole('article')).toHaveCount(0);
+    } finally {
+      releaseVersion();
+    }
     await page.getByTitle('Source PDF version 1').waitFor();
     await expect(page).toHaveURL(reviewURL(first.id, `?version=${first.currentVersion.id}`));
     await page.reload();
@@ -292,7 +337,7 @@ test(
     // While one card saves, the others stay usable, and several corrections can be open.
     const releaseSave = await holdRequests(page, '**/api/values/*/review');
     await approveButton(vendor).click();
-    await expect(approveButton(vendor)).toBeDisabled();
+    await expect(vendor.getByRole('button', { name: 'Approving…' })).toBeDisabled();
     await expect(vendor.getByRole('alert')).toHaveCount(0);
     await expect(approveButton(total)).toBeEnabled();
     await total.getByRole('button', { name: 'Correct' }).click();
@@ -306,7 +351,7 @@ test(
     releaseSave();
     expect((await saved).status()).toBe(200);
     await refetch;
-    await expect(approveButton(vendor)).toBeDisabled();
+    await expect(vendor.getByRole('button', { name: 'Approving…' })).toBeDisabled();
     await expect(vendor.getByText('Pending', { exact: true })).toBeVisible();
     releaseDetail();
     await vendor.getByText(/^approved$/i).waitFor();
@@ -358,7 +403,7 @@ test(
     await expect(
       table.getByRole('cell', { name: 'In review · 5 pending', exact: true }).first(),
     ).toBeVisible();
-    await table.getByRole('link', { name: /Meridian Office Supplies/ }).hover();
+    await table.getByRole('link').first().hover();
     await page.waitForLoadState('networkidle');
     expect(reviewRequests).toEqual([]);
 
@@ -397,15 +442,9 @@ test(
     await expect(dialog).toHaveCount(0);
     await expect(page).toHaveURL(new URL('/', baseURL()).href);
     const uploadedRow = table.getByRole('row').filter({ hasText: filename });
-    const card = page
-      .getByRole('list', { name: 'Uploads' })
-      .getByRole('listitem')
-      .filter({ hasText: filename });
-    await expect(card.getByText('Processing', { exact: true })).toBeVisible();
-    await expect(uploadedRow).toHaveCount(0);
+    await expect(uploadedRow.getByRole('cell', { name: 'Processing' })).toBeVisible();
     const extractedCell = uploadedRow.getByRole('cell', { name: 'Extracted' });
     await expect(extractedCell).toBeVisible({ timeout: 15000 });
-    await expect(card).toHaveCount(0);
     await extractedCell.click({ force: true });
     await page.waitForURL('**/review/*');
     await page.getByText('In review · 5 pending', { exact: true }).waitFor();
@@ -470,7 +509,16 @@ test(
 
     await page.getByRole('link', { name: 'All documents' }).click();
     await page.getByRole('table', { name: 'Uploaded documents' }).waitFor();
-    await page.getByRole('link', { name: /Market report excerpt/i }).click();
+    const marketReport = table.getByRole('link', { name: /Market report excerpt/i });
+    const nextPage = page.getByRole('button', { name: 'Next' });
+    while (!(await marketReport.isVisible())) {
+      const firstLink = table.getByRole('link').first();
+      const firstHref = (await firstLink.getAttribute('href')) ?? '';
+      await expect(nextPage).toBeEnabled({ timeout: 5000 });
+      await nextPage.click();
+      await expect(firstLink).not.toHaveAttribute('href', firstHref);
+    }
+    await marketReport.click();
     const gap = page.getByRole('article').filter({ hasText: 'Median Household Income' });
     await gap.getByText('Gap', { exact: true }).waitFor();
     await gap.getByText('Field omitted by the deterministic test model.').waitFor();

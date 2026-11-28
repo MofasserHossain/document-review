@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useSelectedVersion } from '@/hooks/use-selected-version';
+import type { PageCursors } from '@/lib/cursor-pagination';
 import { request } from '@/lib/http';
 import { detailInProgress, isExtracting, pollWhile } from '@/lib/polling';
 import type { FieldType } from '@review/core/evidence';
@@ -60,13 +61,23 @@ export const documentKeys = {
 
 export type ProcessingDocument = { id: string; title: string; number: number; status: string };
 
-export function useDocuments(cursor: string | undefined) {
+export function useDocuments(cursors?: PageCursors) {
+  const query = new URLSearchParams();
+  if (cursors?.lowerCursor) {
+    query.set('lowerCursor', cursors.lowerCursor);
+  }
+  if (cursors?.upperCursor) {
+    query.set('upperCursor', cursors.upperCursor);
+  }
+  const search = query.toString();
   return useQuery({
-    queryKey: [...documentKeys.list, cursor],
+    queryKey: [...documentKeys.list, search],
     queryFn: () =>
-      request<{ documents: DocumentSummary[]; nextCursor: string | null }>(
-        cursor ? `/api/documents?cursor=${encodeURIComponent(cursor)}` : '/api/documents',
-      ),
+      request<{
+        documents: DocumentSummary[];
+        nextCursor: string | null;
+        prevCursor: string | null;
+      }>(search ? `/api/documents?${search}` : '/api/documents'),
     placeholderData: keepPreviousData,
   });
 }

@@ -43,6 +43,7 @@ model UploadDocument {
   type        String
   filename    String
   stagingKey  String?          @unique
+  requestHash String?
   size        Int?
   status      UploadStatus     @default(UPLOADING)
   failure     String?

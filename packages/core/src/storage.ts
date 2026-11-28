@@ -2,6 +2,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
+  paginateListObjectsV2,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -90,4 +91,16 @@ export async function ensureBucket() {
 
 export async function deleteObject(key: string) {
   await storage.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+}
+
+export async function* oldPdfObjectPages(before: Date) {
+  const pages = paginateListObjectsV2({ client: storage }, { Bucket: bucket, Prefix: 'pdf/' });
+  for await (const page of pages) {
+    const keys = (page.Contents ?? []).flatMap(({ Key, LastModified }) =>
+      Key && LastModified && LastModified < before ? [Key] : [],
+    );
+    if (keys.length) {
+      yield keys;
+    }
+  }
 }

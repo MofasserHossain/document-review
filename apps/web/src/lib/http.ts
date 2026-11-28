@@ -12,7 +12,11 @@ export class RequestError extends Error {
 
 // Calls an API route and returns its JSON. A body makes it a POST. A failed response throws a
 // RequestError carrying the API's `error` message.
-export async function request<T = unknown>(url: string, body?: unknown): Promise<T> {
+export async function request<T = unknown>(
+  url: string,
+  body?: unknown,
+  headers?: Record<string, string>,
+): Promise<T> {
   const multipart = body instanceof FormData;
   const response = await fetch(
     url,
@@ -20,7 +24,7 @@ export async function request<T = unknown>(url: string, body?: unknown): Promise
       ? undefined
       : {
           method: 'POST',
-          headers: multipart ? undefined : { 'Content-Type': 'application/json' },
+          headers: multipart ? headers : { 'Content-Type': 'application/json', ...headers },
           body: multipart ? body : JSON.stringify(body),
         },
   );
