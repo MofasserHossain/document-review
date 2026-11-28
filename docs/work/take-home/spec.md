@@ -8,8 +8,8 @@ A reviewer can run the app locally, upload a text-layer PDF, verify extracted fi
 
 | ID | Requirement |
 |---|---|
-| R1 | One root `docker compose up` starts Next.js, a separate Node.js worker, PostgreSQL, Redis, and local S3-compatible storage. Apply Prisma migrations, initialize the private bucket, and idempotently seed only v1 of the invoice, lease, and market report. Connect build, lint, and test to Turborepo with pnpm workspaces. |
-| R2 | New uploads require one of `invoice`, `lease`, or `market_report`. Revisions inherit the parent type. The browser uploads the PDF to a short-lived signed URL and finalizes through the API. An accepted upload returns promptly with a version ID and queued status. |
+| R1 | One root `docker compose up` starts Next.js, a separate Node.js worker, PostgreSQL, Redis, and a local Google Cloud Storage emulator. Apply Prisma migrations, initialize the private bucket, and idempotently seed only v1 of the invoice, lease, and market report. Connect build, lint, and test to Turborepo with pnpm workspaces. |
+| R2 | New uploads require one of `invoice`, `lease`, or `market_report`. Revisions inherit the parent type. The browser uploads the PDF directly to the bucket and finalizes through the API. On Google Cloud Storage the upload URL is signed and short-lived. The local emulator does not check signatures, so finalization enforces the expiry there. An accepted upload returns promptly with a version ID and queued status. |
 | R3 | A BullMQ worker extracts one accepted version at a time per job. Use local PDF text parsing and a real structured LLM call. Select the fields using the supplied definitions and add type-specific prompt guidance. Save the exact parsed text and the rendered prompt and raw response where available. |
 | R4 | Materialize one result for every expected field. A found result requires a correctly typed value and a nonempty contiguous quote that occurs verbatim in that version's parsed text. Display missing or invalid results as gaps with reasons. Parsing and provider failures are version failures. |
 | R5 | Provide a document list with current version, extraction status and progress, plus a review screen with fields, exact quotes, and the original PDF for the selected version. Allow approval and corrections with optional notes. Poll active extractions and expose retry for failed versions. |
@@ -28,7 +28,9 @@ A reviewer can run the app locally, upload a text-layer PDF, verify extracted fi
 
 ## Architecture and durable state
 
-The pnpm monorepo contains a Next.js web/API app, a separate BullMQ worker, and shared modules for Prisma operations, storage, and document rules. PostgreSQL is the system of record. S3-compatible storage holds PDF bytes. Redis coordinates work using version IDs. Only the worker consumes the LLM credential. Run storage locally in Compose with a persistent volume. The same storage adapter can be configured for a private AWS S3 bucket, with hosted compatibility subject to a real smoke test.
+The pnpm monorepo contains a Next.js web/API app, a separate BullMQ worker, and shared modules for Prisma operations, storage, and document rules. PostgreSQL is the system of record. Google Cloud Storage holds PDF bytes. Redis coordinates work using version IDs. Only the worker consumes the LLM credential. Run storage locally in Compose with fake-gcs-server and a persistent volume. The same adapter can be configured for a private Google Cloud Storage bucket, with hosted compatibility subject to a real smoke test.
+
+Amended by the user on 2026-11-28, replacing S3-compatible storage: the app has one storage adapter, for Google Cloud Storage. A `StorageProvider` class holds the storage rules and receives the adapter through its constructor, so a later vendor such as S3 is a new adapter class wired in one place. See [task 08](issues/08-gcs-storage-adapter.md).
 
 | Record | Responsibilities and invariants |
 |---|---|
@@ -41,7 +43,7 @@ The pnpm monorepo contains a Next.js web/API app, a separate BullMQ worker, and 
 
 ### Upload boundary
 
-Sign a browser-reachable endpoint and allow the web origin through bucket CORS. Server-side storage operations use an internal Compose endpoint. Finalization verifies the staged upload and snapshots it to a server-only immutable object reference. Verify the finalized bytes so a reused signed URL cannot change the PDF that gets processed. Commit the version as queued with the intent link in one Postgres transaction and return `202 Accepted`. Reuse this acceptance boundary for multipart. Expire abandoned staging uploads and reconcile unreferenced final objects. Verify durable references before cleanup when a commit outcome is uncertain. Seed through the same durable queue boundary.
+On Google Cloud Storage, sign a browser-reachable V4 URL and allow the web origin through the bucket's CORS rule. The local emulator accepts unsigned uploads from any origin, so local runs rely on finalization's expiry check and on a bucket port bound to `127.0.0.1`. Server-side storage operations use an internal Compose endpoint. Finalization verifies the staged upload and snapshots it to a server-only immutable object reference. Verify the finalized bytes so a reused signed URL cannot change the PDF that gets processed. Commit the version as queued with the intent link in one Postgres transaction and return `202 Accepted`. Reuse this acceptance boundary for multipart. Expire abandoned staging uploads and reconcile unreferenced final objects. Verify durable references before cleanup when a commit outcome is uncertain. Seed through the same durable queue boundary.
 
 ### Extraction boundary
 
@@ -52,10 +54,10 @@ Use the existing versioned prompt builder with full PDF text and field definitio
 ## Verification seams
 
 - **Unit checks:** Prompt request round-trips text unchanged, including line breaks. Validate typed output, missing fields, invalid quote gaps, and unchanged or changed evidence. A model stub can produce deterministic invalid responses.
-- **Integration checks:** Use real PostgreSQL, Redis and local bucket. Exercise signed PUT, repeated and concurrent finalization, private version references, multipart routes, duplicate delivery, stale attempts, failure, retry, worker termination, and a Redis flush. Use a deterministic provider for controlled failures.
+- **Integration checks:** Use real PostgreSQL, Redis and local bucket. Exercise the browser's direct upload, repeated and concurrent finalization, private version references, multipart routes, duplicate delivery, stale attempts, failure, retry, worker termination, and a Redis flush. Use a deterministic provider for controlled failures.
 - **Browser smoke:** Use the signed URL from the actual browser, open the matching version's PDF, complete an approval and correction, upload invoice v2, and observe three carried and two pending.
 - **Live model smoke:** With a server-side key, verify the four fixtures, including multiline lease quotes and the market report's missing median household income. Keep deterministic tests runnable without a paid key.
 
 ## Scope and remaining checks
 
-Local Compose is the delivery target. Scanned PDFs with no text layer get a visible failure. OCR, automatic classification, PDF coordinate highlighting, and cloud deployment are outside this scope. Verify the local S3 emulator's browser-facing signing, CORS, and persistence in the first issue. Exact retry intervals, lease duration, and upload limits are implementation settings. Document their selected values and test the behaviors they protect.
+Local Compose is the delivery target. Scanned PDFs with no text layer get a visible failure. OCR, automatic classification, PDF coordinate highlighting, and cloud deployment are outside this scope. Verify the local storage emulator's browser-facing uploads, CORS, and persistence. Exact retry intervals, lease duration, and upload limits are implementation settings. Document their selected values and test the behaviors they protect.

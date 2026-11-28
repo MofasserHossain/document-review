@@ -4,12 +4,13 @@ x-app: &app
   environment: &app-env
     DATABASE_URL: postgresql://review:review@postgres:5432/review
     REDIS_URL: redis://redis:6379
-    AWS_ACCESS_KEY_ID: review-local
-    AWS_SECRET_ACCESS_KEY: review-local-secret
-    AWS_REGION: us-east-1
-    S3_BUCKET: documents
-    S3_ENDPOINT: http://bucket:9000
-    S3_PUBLIC_ENDPOINT: http://localhost:${REVIEW_BUCKET_PORT:-9000}
+    # fake-gcs-server by default, with a `documents` bucket. Set GCS_EMULATOR_ENDPOINT to empty and
+    # GCS_BUCKET to use a real GCS bucket.
+    GCS_BUCKET: ${GCS_BUCKET:-}
+    GCS_EMULATOR_ENDPOINT: ${GCS_EMULATOR_ENDPOINT-http://bucket:4443}
+    GCS_EMULATOR_PUBLIC_ENDPOINT: ${GCS_EMULATOR_PUBLIC_ENDPOINT-http://localhost:${REVIEW_BUCKET_PORT:-9000}}
+    GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
+    GCP_SERVICE_ACCOUNT_KEY: ${GCP_SERVICE_ACCOUNT_KEY:-}
 
 services:
   postgres:
@@ -33,18 +34,15 @@ services:
       timeout: 3s
       retries: 20
   bucket:
-    image: rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
-    environment:
-      RUSTFS_CONSOLE_ENABLE: "true"
-      RUSTFS_ACCESS_KEY: review-local
-      RUSTFS_SECRET_KEY: review-local-secret
-      RUSTFS_CORS_ALLOWED_ORIGINS: "http://localhost:${REVIEW_WEB_PORT:-3000},http://127.0.0.1:${REVIEW_WEB_PORT:-3000},http://lune.localhost:${REVIEW_WEB_PORT:-3000}"
+    image: fsouza/fake-gcs-server:1.52.3
+    # The browser posts PDFs straight to the emulator, so its CORS allowlist needs Content-Type.
+    command: ["-scheme", "http", "-cors-headers", "Content-Type"]
     ports:
-      - "127.0.0.1:${REVIEW_BUCKET_PORT:-9000}:9000"
+      - "127.0.0.1:${REVIEW_BUCKET_PORT:-9000}:4443"
     volumes:
-      - bucket:/data
+      - gcs:/storage
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9001/rustfs/console/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:4443/storage/v1/b"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -89,4 +87,4 @@ services:
 
 volumes:
   postgres:
-  bucket:
+  gcs:

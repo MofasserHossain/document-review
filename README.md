@@ -12,7 +12,37 @@ A local PDF extraction and review app for invoices, leases and market reports. A
 
 Without a key, upload submissions and extraction retries return setup instructions. Queued extraction waits for the worker. After setting the key in `.env`, run `docker compose up -d web worker` and reload the page. Uploads over 10 MiB are rejected. The worker sends all pages of a text-layer PDF in one request, up to 50 pages, 1 MiB of text and 15 seconds of parsing. A PDF beyond these limits, or with no readable text, fails with a specific message.
 
-To reset local data, run `docker compose down -v`. It deletes the `take-home-assignment_postgres` and `take-home-assignment_bucket` volumes: every document, version, review, extraction attempt, upload record and stored PDF. The next `docker compose up` migrates an empty database and seeds the three samples again. Migrations are additive, so an existing database upgrades in place without a reset.
+To reset local data, run `docker compose down -v`. It deletes the `take-home-assignment_postgres` and `take-home-assignment_gcs` volumes: every document, version, review, extraction attempt, upload record and stored PDF. The next `docker compose up` migrates an empty database and seeds the three samples again. Migrations are additive, so an existing database upgrades in place without a reset.
+
+## PDF storage
+
+PDFs are stored in Google Cloud Storage. Local Compose runs [fake-gcs-server](https://github.com/fsouza/fake-gcs-server) as its `bucket` service, with a persistent volume, so `docker compose up` needs no Google account.
+
+The browser requests an upload intent, sends the PDF to the bucket with the URL, method and headers in the response, then finalizes with the upload ID. The API validates the staged bytes and saves a separate version object before it commits `queued` in Postgres. The worker reads that version's object from the bucket. Multipart uploads remain supported for API clients.
+
+The storage code in `packages/core` keeps the vendor behind one interface:
+
+- `StorageProvider` holds the app's storage rules: the PDF content type, the 10 MiB read limit, the 30-second read deadline and the `pdf/` prefix that the orphan sweep lists.
+- `StorageAdapter` is the interface a bucket vendor implements. `GcsStorageAdapter` is the only code that imports the Google SDK. On Google Cloud Storage it returns a V4 signed `PUT` URL. On the emulator, which does not verify signatures, it returns the media upload `POST` URL.
+- `getStorage()` in `packages/core/src/storage.ts` builds `new StorageProvider(new GcsStorageAdapter(...))` once per process for the web app and the worker. Another vendor needs its own `StorageAdapter` class passed in there, and no caller changes. Existing PDFs must be copied to the new bucket with the same keys before switching.
+
+| Variable | Local Compose | Production |
+|---|---|---|
+| `GCS_EMULATOR_ENDPOINT` | `http://bucket:4443`, for the web app and worker | Unset |
+| `GCS_EMULATOR_PUBLIC_ENDPOINT` | `http://localhost:9000`, or the port `pnpm dev` chose, for the browser | Unset |
+| `GCS_BUCKET` | Unset, so the emulator uses `documents`, which setup creates | Required: an existing private bucket |
+| `GCP_PROJECT_ID` | Unset, so the emulator uses `local-review` | Optional |
+| `GCP_SERVICE_ACCOUNT_KEY` | Ignored | Base64 service-account JSON, or unset for Application Default Credentials |
+
+Local runs need none of these in `.env`. Compose sets the emulator values, `pnpm dev` sets the browser endpoint for its port, and the e2e suite sets all five so it never reaches a bucket named in `.env`. Outside the emulator, a missing `GCS_BUCKET` stops setup with `Set GCS_BUCKET to the private bucket that stores PDFs.`, because bucket names are global and a default could name someone else's bucket.
+
+A production bucket needs:
+
+- A CORS rule that allows `PUT` with `Content-Type` from the app's origin. Apply `[{"origin": ["https://review.example.com"], "method": ["PUT"], "responseHeader": ["Content-Type"], "maxAgeSeconds": 3600}]` with `gcloud storage buckets update gs://<bucket> --cors-file=cors.json`.
+- An identity that can read, write, list and delete objects, and sign URLs. A service-account key signs locally. Application Default Credentials sign through the IAM `signBlob` API, which needs the Service Account Token Creator role on that service account.
+- A lifecycle rule that deletes stale `staging/` objects.
+
+Setup checks that the production bucket's objects can be listed and never creates the bucket. To run the local stack against a real bucket, export `GCS_EMULATOR_ENDPOINT=` (empty), `GCS_BUCKET`, `GCP_PROJECT_ID` and `GCP_SERVICE_ACCOUNT_KEY="$(base64 < key.json | tr -d '\n')"` before `docker compose up`, and allow `http://localhost:3000` in the bucket's CORS rule. The emulator can't check signatures, CORS or IAM, so smoke-test one upload and one PDF preview against the real bucket before relying on it.
 
 ## Development
 
@@ -33,7 +63,7 @@ The launcher prints the URL. It prefers port 3000 for the app and 9000 for the b
 |---|---|
 | `apps/web` | Next.js review UI, the REST API route handlers, and the end-to-end suite in `e2e/` |
 | `apps/worker` | BullMQ worker that claims a version, parses it with Poppler, calls the model, validates the result and publishes it |
-| `packages/core` | Prisma 7 client and migrations, S3 storage, evidence matching and review rules |
+| `packages/core` | Prisma 7 client and migrations, PDF storage behind a Google Cloud Storage adapter, evidence matching and review rules |
 | `packages/tsconfigs`, `packages/oxlint-configs` | Shared compiler and lint settings |
 
 Inside `apps/web/src`:
@@ -75,7 +105,7 @@ Upload expiry and storage cleanup run independently of extraction dispatch. The 
 | API framework | Next.js route handlers | One deployable serves the UI and API from the same origin. The separate worker carries the slow, failure-prone work. |
 | Status updates | Home fetches one cursor page of documents. A separate lightweight query polls every two seconds while a version is queued or extracting and refreshes the document page when processing settles. Load or refocus Home to discover external uploads when idle. Review detail polls every two seconds during extraction. | Keeps status current without polling document history. |
 | Client data | Pages are Server Components, and the review page reads only the document's title on the server. Lists, statuses, fields and uploads load through TanStack Query hooks in client components. Every write refetches instead of updating optimistically. | Static markup ships no JavaScript, and a title never changes. Everything that changes during extraction and review shares one cached query per resource. The server computes progress and carry-over, so the browser never repeats those rules. |
-| Upload flow | The form submits one multipart request through a React Query mutation. It shows errors inline and closes on success. The flat document list shows one row per document. The version and status columns update on that row as the current version changes. | Keeps the document in the same list from acceptance through review. |
+| Upload flow | One React Query mutation requests an upload intent, sends the PDF to the bucket, and finalizes the upload. It shows errors inline and closes on success. The flat document list shows one row per document. The version and status columns update on that row as the current version changes. | Keeps the document in the same list from acceptance through review. |
 | Corrections | A review sits beside the model's value | Reviewers and audits can see both. The effective value is `reviewedValue`, falling back to `value`. |
 | Correction format | Checked against the field's type, then stored in the same form as an extracted value | `$1,985.00` becomes `1985.00` and `4.2%` becomes `4.2`, so a corrected value compares and exports like an extracted one. An impossible date or a non-numeric amount is rejected with a message for that type. |
 | Request validation | Zod schemas in `apps/web/src/lib/schemas.ts`, shared by every route handler and by the React Hook Form forms | One definition describes what the API accepts, and the browser shows the error the server would return before anything is sent. Malformed input returns 400 and names each failing field. Limit and state errors keep 404, 409, 410, 413 and 422. |
@@ -86,6 +116,7 @@ Upload expiry and storage cleanup run independently of extraction dispatch. The 
 | Progress counts | Pending, approved, corrected and carried over are separate counts | A carried review counts once, as carried over. |
 | Old versions | Read-only. Reviewing a superseded version returns 409. | History stays the record that later versions carried from. |
 | Upload outcomes | Signed and multipart attempts are recorded. The upload form shows the API error inline. | A rejected PDF or interrupted signed transfer creates no version. |
+| Storage mode | A set `GCS_EMULATOR_ENDPOINT` selects fake-gcs-server. Without it, the adapter uses Google Cloud Storage. `NODE_ENV` plays no part. | `NODE_ENV` describes the build, not the bucket. The reviewer's `docker compose up` runs a production build without a Google account. Under `pnpm dev` the web app runs in development while the worker has no `NODE_ENV`, so a mode switch would split them across two stores. |
 
 The document list returns `{ documents, nextCursor, prevCursor }`, defaults to 10 results and accepts integer limits from 1 to 50. Pass `nextCursor` as `lowerCursor` or `prevCursor` as `upperCursor`. Home uses these API cursors for **Next** and **Previous**. Documents are ordered by creation time and ID. `GET /api/documents/processing` returns queued, extracting and failed latest versions without review data for status tracking.
 
@@ -93,7 +124,7 @@ The document list returns `{ documents, nextCursor, prevCursor }`, defaults to 1
 
 - `pnpm verify` runs lint, typings, Knip, formatting, unit tests and the build as separate checks. Lint and typings also cover the end-to-end suite.
 - `pnpm test:e2e` runs the Playwright suite in `apps/web/e2e` through Turbo, and needs no provider key.
-  - Global setup builds a uniquely named Compose project on free local ports, with real Postgres, Redis and S3-compatible storage and a deterministic model, then waits for the seeded samples. Global teardown removes the project, its volumes and its image.
+  - Global setup builds a uniquely named Compose project on free local ports, with real Postgres, Redis, fake-gcs-server storage and a deterministic model, then waits for the seeded samples. Global teardown removes the project, its volumes and its image.
   - The 41 tests run one at a time, because several kill the worker, flush Redis or restart the stack.
 
   | File | Covers |

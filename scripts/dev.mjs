@@ -37,6 +37,8 @@ if (help) {
         SEED_FIXTURES: seed ? '1' : '0',
         REVIEW_WEB_PORT: String(webPort),
         REVIEW_BUCKET_PORT: String(bucketPort),
+        // The browser uploads to the emulator on the port chosen above.
+        GCS_EMULATOR_PUBLIC_ENDPOINT: `http://localhost:${bucketPort}`,
       },
     },
   );

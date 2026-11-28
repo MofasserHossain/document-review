@@ -16,6 +16,9 @@ export default defineConfig({
     viewport: { width: 1440, height: 1000 },
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
+    // Full Chromium in headless mode. The default headless shell has no PDF viewer, so the review
+    // page's PDF frame never finishes loading.
+    channel: 'chromium',
     launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined },
   },
 });

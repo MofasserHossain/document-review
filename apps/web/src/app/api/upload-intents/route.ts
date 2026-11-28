@@ -39,7 +39,7 @@ export function GET(request: Request) {
 
 export function POST(request: Request) {
   return respond(
-    async () => createIntent(parseInput(uploadIntentBody, await readJson(request))),
+    async () => createIntent(parseInput(uploadIntentBody, await readJson(request)), request),
     201,
   );
 }

@@ -12,16 +12,33 @@ type AcceptedUpload = {
 export function useUploadPdf(documentId?: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ file, type, key }: { file: File; type: DocumentType; key: string }) => {
-      const form = new FormData();
-      form.set('file', file);
-      if (!documentId) {
-        form.set('type', type);
+    mutationFn: async ({ file, type, key }: { file: File; type: DocumentType; key: string }) => {
+      const intent = await request<
+        | { uploadId: string; url: null }
+        | { uploadId: string; url: string; method: 'PUT' | 'POST'; headers: Record<string, string> }
+      >(
+        '/api/upload-intents',
+        {
+          type: documentId ? undefined : type,
+          documentId,
+          filename: file.name.trim() || 'upload.pdf',
+          size: file.size,
+        },
+        { 'Idempotency-Key': key },
+      );
+      if (intent.url !== null) {
+        const response = await fetch(intent.url, {
+          method: intent.method,
+          headers: intent.headers,
+          body: file,
+        });
+        if (!response.ok) {
+          throw new Error(`PDF upload to storage failed (HTTP ${response.status}). Try again.`);
+        }
       }
       return request<AcceptedUpload>(
         documentId ? `/api/documents/${documentId}/versions` : '/api/documents',
-        form,
-        { 'Idempotency-Key': key },
+        { uploadId: intent.uploadId },
       );
     },
     onSuccess: async ({ id, currentVersion }, { file }) => {

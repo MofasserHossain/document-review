@@ -8,14 +8,13 @@
   "scripts": {
     "build": "pnpm db:generate",
     "lint": "oxlint --type-aware --deny-warnings src",
-    "test": "node --test src/*.test.ts",
+    "test": "node --test 'src/**/*.test.ts'",
     "typings": "tsc --noEmit",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1066.0",
-    "@aws-sdk/s3-request-presigner": "^3.1066.0",
+    "@google-cloud/storage": "^7.22.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "7.10.1"
   },

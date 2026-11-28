@@ -72,17 +72,18 @@ test('sweeps unreferenced PDFs while retaining version PDFs', async () => {
     `
     import assert from 'node:assert/strict';
     import { db } from '@review/core/db';
-    import { readPdf, savePdf } from '@review/core/storage';
+    import { getStorage } from '@review/core/storage';
     import { removeOrphanedPdfs } from './src/upload-maintenance.ts';
+    const storage = getStorage();
     const orphan = ${JSON.stringify(key)};
     const retained = ${JSON.stringify(objectKey)};
     try {
-      await savePdf(orphan, Buffer.from('%PDF-orphan'));
+      await storage.savePdf(orphan, Buffer.from('%PDF-orphan'));
       await removeOrphanedPdfs(new Date(0));
-      await readPdf(orphan);
+      await storage.readPdf(orphan);
       await removeOrphanedPdfs(new Date(Date.now() + 60000));
-      await assert.rejects(readPdf(orphan), { name: 'NoSuchKey' });
-      await readPdf(retained);
+      await assert.rejects(storage.readPdf(orphan), { name: 'StorageObjectNotFoundError' });
+      await storage.readPdf(retained);
       console.log('PDF cleanup verified');
     } finally {
       await db.$disconnect();

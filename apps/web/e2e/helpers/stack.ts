@@ -20,6 +20,12 @@ export function stackEnv(): NodeJS.ProcessEnv {
     REVIEW_IMAGE: required('E2E_IMAGE'),
     REVIEW_WEB_PORT: required('E2E_WEB_PORT'),
     REVIEW_BUCKET_PORT: required('E2E_BUCKET_PORT'),
+    // The suite deletes unreferenced PDFs, so it always uses its own emulator, whatever .env says.
+    GCS_EMULATOR_ENDPOINT: 'http://bucket:4443',
+    GCS_EMULATOR_PUBLIC_ENDPOINT: `http://localhost:${required('E2E_BUCKET_PORT')}`,
+    GCS_BUCKET: '',
+    GCP_PROJECT_ID: '',
+    GCP_SERVICE_ACCOUNT_KEY: '',
   };
 }
 
