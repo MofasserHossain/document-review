@@ -37,6 +37,19 @@ test('rejects malformed IDs, queries and bodies with 400 and the failing fields'
   expect((await api<Rejection>(field, garbled, 400)).error).toBe('Invalid request body.');
 });
 
+test('limits the document list and continues after the supplied cursor', async () => {
+  type Page = { documents: { id: string }[]; nextCursor: string | null };
+  const { documents } = await api<Page>('/documents?limit=2');
+  expect(documents).toHaveLength(2);
+  const first = await api<Page>('/documents?limit=1');
+  expect(first.documents).toEqual([documents[0]]);
+  expect(first.nextCursor).toBe(documents[0].id);
+  const next = await api<Page>(`/documents?limit=1&cursor=${first.nextCursor}`);
+  expect(next.documents).toEqual([documents[1]]);
+  const invalid = await api<Rejection>('/documents?limit=51', undefined, 400);
+  expect(invalid.issues?.map(({ path }) => path)).toEqual(['limit']);
+});
+
 test('checks a correction against its field type and stores it in that type', async () => {
   const correct = (version: Version, field: string, value: unknown, status = 200) =>
     api<Reviewed & Rejection>(

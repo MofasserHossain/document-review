@@ -2,29 +2,26 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Dialog } from 'radix-ui';
-import { useId, useState } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 
 import { Button } from '@/components/ui/button';
 import { SelectField } from '@/components/ui/select';
-import { useUploadsContext } from '@/context/uploads-context';
+import { selectVersion } from '@/hooks/use-selected-version';
 import { uploadFormSchema } from '@/lib/schemas';
-import { useExtractionConfig } from '@/queries/upload-intents';
+import { useExtractionConfig, useUploadPdf } from '@/queries/uploads';
 import { maxPdfPages } from '@review/core/pdf-limits';
 
 const errorClass = 'text-sm text-red-700';
 
-// Chooses the PDF and starts the page's upload. Transfer and verification progress appear on the
-// upload cards. A revision keeps its document's type, so its form hides the type and the API
-// ignores it.
-export function UploadForm({ disabled }: { disabled?: boolean }) {
-  const { documentId, start } = useUploadsContext();
+export function UploadForm({ disabled, documentId }: { disabled?: boolean; documentId?: string }) {
+  const uploadPdf = useUploadPdf(documentId);
   const config = useExtractionConfig();
   const configId = useId();
   const configError = config.error
     ? 'Could not check OpenAI configuration. Reload the page to try again.'
     : config.data?.error;
-  const uploadDisabled = disabled || !config.data || Boolean(configError);
+  const uploadDisabled = disabled || uploadPdf.isPending || !config.data || Boolean(configError);
   const typeId = useId();
   const typeErrorId = useId();
   const fileErrorId = useId();
@@ -36,6 +33,23 @@ export function UploadForm({ disabled }: { disabled?: boolean }) {
     formState: { errors },
   } = useForm({ resolver: zodResolver(uploadFormSchema), defaultValues: { type: 'invoice' } });
   const file = useWatch({ control, name: 'file' });
+
+  function submitUpload(event: FormEvent<HTMLFormElement>) {
+    void handleSubmit((upload) => {
+      if (uploadDisabled) {
+        return;
+      }
+      uploadPdf.mutate(upload, {
+        onSuccess: () => {
+          if (documentId) {
+            selectVersion(undefined);
+          }
+          setOpen(false);
+          reset();
+        },
+      });
+    })(event);
+  }
 
   const title = documentId ? 'Upload revision' : 'Upload PDF';
   if (config.isPending || configError) {
@@ -60,8 +74,12 @@ export function UploadForm({ disabled }: { disabled?: boolean }) {
     <Dialog.Root
       open={open}
       onOpenChange={(next) => {
+        if (uploadPdf.isPending) {
+          return;
+        }
         setOpen(next);
         reset();
+        uploadPdf.reset();
       }}
     >
       <Dialog.Trigger asChild>
@@ -78,20 +96,7 @@ export function UploadForm({ disabled }: { disabled?: boolean }) {
               Select a text-based PDF up to 10 MiB and {maxPdfPages} pages.
             </Dialog.Description>
           </div>
-          <form
-            noValidate
-            className="space-y-4"
-            onSubmit={(event) =>
-              void handleSubmit((upload) => {
-                if (uploadDisabled) {
-                  return;
-                }
-                void start(upload.file, upload.type);
-                setOpen(false);
-                reset();
-              })(event)
-            }
-          >
+          <form noValidate className="space-y-4" onSubmit={submitUpload}>
             {!documentId && (
               <div className="space-y-1.5">
                 <label htmlFor={typeId} className="text-sm font-medium">
@@ -153,9 +158,14 @@ export function UploadForm({ disabled }: { disabled?: boolean }) {
                 </p>
               )}
             </div>
+            {uploadPdf.error && (
+              <p role="alert" className={errorClass}>
+                {uploadPdf.error.message}
+              </p>
+            )}
             <div className="flex justify-end gap-2 border-t pt-4">
               <Dialog.Close asChild>
-                <Button type="button" variant="outline">
+                <Button type="button" variant="outline" disabled={uploadPdf.isPending}>
                   Cancel
                 </Button>
               </Dialog.Close>

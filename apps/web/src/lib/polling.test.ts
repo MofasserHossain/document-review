@@ -2,16 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { RequestError } from './http.ts';
-import { detailInProgress, pollWhile, uploadFinished, uploadsInProgress } from './polling.ts';
+import { detailInProgress, pollWhile } from './polling.ts';
 
 const loaded = <T>(data: T) => ({ state: { status: 'success', error: null, data } });
 const failed = <T>(error: Error, data?: T) => ({ state: { status: 'error', error, data } });
-
-await test('successful document list loads never start polling', () => {
-  const poll = pollWhile();
-  assert.equal(poll(loaded([{ versions: [{ status: 'queued' }] }])), false);
-  assert.equal(poll({ state: { status: 'pending', error: null, data: undefined } }), false);
-});
 
 await test('a failed load retries every 3 seconds after a network or server error', () => {
   const poll = pollWhile();
@@ -38,25 +32,4 @@ await test('the review page polls while its current or selected version is in pr
   assert.equal(poll(detail('extracted', 'queued')), 2000);
   assert.equal(poll(detail('extracted', 'extracted')), false);
   assert.equal(poll(detail('failed', 'extracted')), false);
-});
-
-await test('upload cards poll while an upload is in progress', () => {
-  const poll = pollWhile(uploadsInProgress, 4000);
-  assert.equal(poll(loaded([{ status: 'failed' }, { status: 'uploading' }])), 4000);
-  assert.equal(poll(loaded([{ status: 'queued' }])), 4000);
-  assert.equal(poll(loaded([{ status: 'extracting' }])), 4000);
-  assert.equal(poll(loaded([{ status: 'failed' }])), false);
-  assert.equal(poll(loaded([])), false);
-});
-
-await test('an active upload leaving the list triggers a document refresh', () => {
-  const uploading = { id: 'upload-1', status: 'uploading' };
-  assert.equal(uploadFinished([uploading], []), true);
-  assert.equal(uploadFinished([{ ...uploading, status: 'extracting' }], []), true);
-  assert.equal(uploadFinished([uploading, { id: 'upload-2', status: 'failed' }], []), true);
-  // A failed transfer remains in place until dismissed.
-  assert.equal(uploadFinished([uploading], [uploading]), false);
-  assert.equal(uploadFinished([uploading], [{ id: 'upload-1', status: 'failed' }]), false);
-  assert.equal(uploadFinished([{ id: 'upload-2', status: 'failed' }], []), false);
-  assert.equal(uploadFinished(undefined, []), false);
 });

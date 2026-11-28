@@ -31,7 +31,7 @@ export function VersionControls({ documentId }: { documentId: string }) {
           }))}
         />
       </div>
-      <UploadForm disabled={isExtracting(detail.currentVersion.status)} />
+      <UploadForm documentId={documentId} disabled={isExtracting(detail.currentVersion.status)} />
     </div>
   );
 }

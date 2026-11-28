@@ -144,118 +144,57 @@ test(
   },
 );
 
-test(
-  'the upload list reports loading and recovers from errors',
-  { tag: '@browser' },
-  async ({ page }) => {
-    let release = () => {};
-    const firstResponse = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let requests = 0;
-    await page.route('**/api/upload-intents', async (route) => {
-      requests += 1;
-      if (requests === 1) {
-        await firstResponse;
-        await route.fulfill({ status: 503, json: { error: 'Upload service unavailable.' } });
-      } else if (requests === 2) {
-        await route.fulfill({
-          json: [{ id: 'upload-test', filename: 'pending.pdf', status: 'extracting' }],
-        });
-      } else if (requests === 3) {
-        await route.fulfill({ status: 400, json: { error: 'Could not check uploads.' } });
-      } else {
-        await route.fulfill({ json: [] });
-      }
-    });
-
-    await page.goto(baseURL());
-    await setVisibility(page, 'visible');
-    const loading = page.getByRole('status').filter({ hasText: 'Loading uploads…' });
-    try {
-      await expect(loading).toBeVisible({ timeout: 5000 });
-    } finally {
-      release();
-    }
-    await expect(pageAlerts(page)).toContainText('Upload service unavailable.');
-    await expect(loading).toHaveCount(0);
-
-    const uploads = page.getByRole('list', { name: 'Uploads' });
-    await expect(uploads.getByText('pending.pdf', { exact: true })).toBeVisible();
-    await expect(pageAlerts(page)).toContainText('Could not check uploads.');
-    await expect(uploads.getByText('pending.pdf', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Retry loading uploads' }).click();
-    await expect(uploads).toHaveCount(0);
-    await expect(pageAlerts(page)).toHaveCount(0);
-  },
-);
+test('moves between document pages using cursors', { tag: '@browser' }, async ({ page }) => {
+  await page.route(/\/api\/documents(?:\?|$)/, async (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('limit', '1');
+    await route.continue({ url: url.href });
+  });
+  await page.goto(baseURL());
+  const rows = page.getByRole('table', { name: 'Uploaded documents' }).locator('tbody tr');
+  await expect(rows).toHaveCount(1);
+  const link = rows.first().getByRole('link');
+  const first = (await link.getAttribute('href')) ?? '';
+  expect(first).toMatch(/^\/review\//);
+  await expect(page.getByRole('button', { name: 'Previous' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Next' }).click();
+  await expect(link).not.toHaveAttribute('href', first);
+  await page.getByRole('button', { name: 'Previous' }).click();
+  await expect(link).toHaveAttribute('href', first);
+});
 
 test(
-  'only the upload list polls until another window’s upload finishes',
+  'home discovers an external upload and shows its document through extraction',
   { tag: '@browser' },
   async ({ page }) => {
     mockMode('slow');
-    let documentRequests = 0;
-    let uploadRequests = 0;
-    page.on('request', (request) => {
-      if (request.method() !== 'GET') {
-        return;
-      }
-      const path = new URL(request.url()).pathname;
-      if (path === '/api/documents') {
-        documentRequests += 1;
-      }
-      if (path === '/api/upload-intents') {
-        uploadRequests += 1;
-      }
-    });
-    const filename = `browser-elsewhere-${Date.now()}.pdf`;
-    const intent = await api<{ uploadId: string; url: string }>(
-      '/api/upload-intents',
-      json({ type: 'invoice', filename }),
-      201,
-    );
     await page.goto(baseURL());
     await setVisibility(page, 'visible');
+    const table = page.getByRole('table', { name: 'Uploaded documents' });
+    await expect(table).toBeVisible();
+    const filename = `browser-elsewhere-${Date.now()}.pdf`;
+    const accepted = await upload(sampleBytes('invoice-001.pdf'), { filename });
+    const row = table.getByRole('row').filter({ hasText: filename });
     const card = page
       .getByRole('list', { name: 'Uploads' })
       .getByRole('listitem')
       .filter({ hasText: filename });
-    await expect(card.getByRole('status', { name: 'Processing' })).toBeVisible();
-    await expect(page.getByRole('table', { name: 'Uploaded documents' })).toBeVisible();
-    const initialDocumentRequests = documentRequests;
-    const initialUploadRequests = uploadRequests;
-
-    // The other window finishes the transfer and finalizes the upload.
-    const put = await fetch(intent.url, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/pdf' },
-      body: new Uint8Array(sampleBytes('invoice-001.pdf')),
-    });
-    expect(put.ok, await put.text()).toBe(true);
-    const accepted = await api<{ id: string }>(
-      '/documents',
-      json({ uploadId: intent.uploadId }),
-      202,
-    );
-    await expect
-      .poll(() => uploadRequests, { timeout: 6500 })
-      .toBeGreaterThan(initialUploadRequests);
-    const link = page.getByRole('link', { name: filename, exact: true });
-    await expect(link).toHaveCount(0);
-    expect(documentRequests).toBe(initialDocumentRequests);
-
-    // Even a full reload keeps an actively extracting upload out of the documents table.
     await page.reload();
-    await setVisibility(page, 'visible');
-    await expect(card.getByRole('status', { name: 'Processing' })).toBeVisible();
-    await expect(page.getByRole('table', { name: 'Uploaded documents' })).toBeVisible();
-    await expect(link).toHaveCount(0);
-    const reloadedDocumentRequests = documentRequests;
+    await expect(card).toContainText('Processing', { timeout: 6500 });
+    await expect(row).toHaveCount(0);
     await settled(accepted.id, 'extracted', 20);
-    await expect(link).toBeVisible();
-    await expect(page.getByRole('list', { name: 'Uploads' })).toHaveCount(0);
-    expect(documentRequests).toBe(reloadedDocumentRequests + 1);
+    await expect(row).toContainText('Extracted', { timeout: 6500 });
+    await expect(card).toHaveCount(0);
+    await upload(sampleBytes('invoice-001.v2.pdf'), {
+      path: `/documents/${accepted.id}/versions`,
+    });
+    await page.reload();
+    await expect(card).toContainText('Version 2', { timeout: 6500 });
+    await expect(row).toHaveCount(0);
+    await expect(row).toContainText('Extracted', { timeout: 20000 });
+    await expect(card).toHaveCount(0);
+    await row.getByRole('cell', { name: 'Extracted' }).click({ force: true });
+    await expect(page).toHaveURL(new URL(`/review/${accepted.id}`, baseURL()).href);
   },
 );
 
@@ -407,7 +346,10 @@ test(
     const reviewRequests: string[] = [];
     page.on('request', (request) => {
       const { pathname } = new URL(request.url());
-      if (pathname.startsWith('/review/') || pathname.startsWith('/api/documents/')) {
+      if (
+        pathname.startsWith('/review/') ||
+        (pathname.startsWith('/api/documents/') && pathname !== '/api/documents/processing')
+      ) {
         reviewRequests.push(pathname);
       }
     });
@@ -430,15 +372,8 @@ test(
       buffer: Buffer.from('not a pdf'),
     });
     await rejected.getByRole('button', { name: 'Upload PDF' }).click();
-    const failedCard = page
-      .getByRole('list', { name: 'Uploads' })
-      .getByRole('listitem')
-      .filter({ hasText: 'browser-not-a-pdf.pdf' });
-    await expect(failedCard).toContainText('Upload failed: The file has no PDF header.');
-    await failedCard.getByRole('button', { name: 'Dismiss' }).click();
-    await expect(failedCard).toHaveCount(0);
+    await expect(rejected.getByRole('alert')).toHaveText('The file has no PDF header.');
 
-    await page.getByRole('button', { name: 'Upload PDF' }).click();
     const dialog = page.getByRole('dialog', { name: 'Upload PDF' });
     await dialog.getByRole('combobox', { name: 'Document type' }).click();
     await page.getByRole('option', { name: 'Lease', exact: true }).click();
@@ -452,35 +387,26 @@ test(
       buffer: sampleBytes('invoice-001.pdf'),
     });
     await dialog.getByText(filename, { exact: true }).waitFor();
-    let failedUploadRefresh = false;
-    await page.route('**/api/upload-intents', async (route) => {
-      if (failedUploadRefresh || route.request().method() !== 'GET') {
-        await route.continue();
-        return;
-      }
-      failedUploadRefresh = true;
-      await route.fulfill({
-        status: 503,
-        json: { error: 'Upload status temporarily unavailable.' },
-      });
-    });
+    const posted = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/documents' &&
+        response.request().method() === 'POST',
+    );
     await dialog.getByRole('button', { name: 'Upload PDF' }).click();
-    const activeCard = page
+    expect((await posted).status()).toBe(202);
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(new URL('/', baseURL()).href);
+    const uploadedRow = table.getByRole('row').filter({ hasText: filename });
+    const card = page
       .getByRole('list', { name: 'Uploads' })
       .getByRole('listitem')
       .filter({ hasText: filename });
-    const link = page.getByRole('link', { name: filename, exact: true });
-    await expect(pageAlerts(page)).toContainText('Upload status temporarily unavailable.');
-    await expect(activeCard.getByRole('status', { name: 'Processing' })).toBeVisible();
-    await expect(link).toHaveCount(0);
-    await expect(link).toBeVisible({ timeout: 10000 });
-    await expect(page.getByRole('list', { name: 'Uploads' })).toHaveCount(0);
-    await expect(page).toHaveURL(new URL('/', baseURL()).href);
-    await table
-      .getByRole('row')
-      .filter({ has: link })
-      .getByRole('cell', { name: 'Extracted' })
-      .click({ force: true });
+    await expect(card.getByText('Processing', { exact: true })).toBeVisible();
+    await expect(uploadedRow).toHaveCount(0);
+    const extractedCell = uploadedRow.getByRole('cell', { name: 'Extracted' });
+    await expect(extractedCell).toBeVisible({ timeout: 15000 });
+    await expect(card).toHaveCount(0);
+    await extractedCell.click({ force: true });
     await page.waitForURL('**/review/*');
     await page.getByText('In review · 5 pending', { exact: true }).waitFor();
     await page.getByTitle('Source PDF version 1').waitFor();

@@ -2,7 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 
 import { useSelectedVersion } from '@/hooks/use-selected-version';
 import { request } from '@/lib/http';
-import { detailInProgress, pollWhile } from '@/lib/polling';
+import { detailInProgress, isExtracting, pollWhile } from '@/lib/polling';
 import type { FieldType } from '@review/core/evidence';
 
 type Progress = { pending: number; approved: number; corrected: number; carriedOver: number };
@@ -52,16 +52,50 @@ type DocumentDetail = {
 export const documentKeys = {
   all: ['documents'] as const,
   list: ['documents', 'list'] as const,
+  processing: ['documents', 'processing'] as const,
   detailPrefix: (id: string) => ['documents', 'detail', id] as const,
   detail: (id: string, version: string | undefined) =>
     ['documents', 'detail', id, version ?? 'current'] as const,
 };
 
-export function useDocuments() {
+export type ProcessingDocument = { id: string; title: string; number: number; status: string };
+
+export function useDocuments(cursor: string | undefined) {
   return useQuery({
-    queryKey: documentKeys.list,
-    queryFn: () => request<DocumentSummary[]>('/api/documents?view=review'),
-    refetchInterval: pollWhile(),
+    queryKey: [...documentKeys.list, cursor],
+    queryFn: () =>
+      request<{ documents: DocumentSummary[]; nextCursor: string | null }>(
+        cursor ? `/api/documents?cursor=${encodeURIComponent(cursor)}` : '/api/documents',
+      ),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useProcessingDocuments() {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: documentKeys.processing,
+    queryFn: async () => {
+      const documents = await request<ProcessingDocument[]>('/api/documents/processing');
+      const active = queryClient.getQueryData<ProcessingDocument[]>(documentKeys.processing) ?? [];
+      if (
+        active.some(
+          (item) =>
+            isExtracting(item.status) &&
+            !documents.some(
+              (next) =>
+                next.id === item.id && next.number === item.number && isExtracting(next.status),
+            ),
+        )
+      ) {
+        void queryClient.invalidateQueries({ queryKey: documentKeys.list });
+      }
+      return documents;
+    },
+    refetchInterval: pollWhile(
+      (documents: ProcessingDocument[]) => documents.some(({ status }) => isExtracting(status)),
+      2000,
+    ),
   });
 }
 

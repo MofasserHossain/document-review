@@ -21,22 +21,6 @@ export function detailInProgress(detail: {
   return isExtracting(detail.currentVersion.status) || isExtracting(detail.selectedVersion.status);
 }
 
-export function uploadsInProgress(uploads: { status: string }[]) {
-  return uploads.some((upload) => uploadInProgress(upload));
-}
-
-// Once an accepted upload reaches a terminal extraction status, it leaves the upload list.
-type Upload = { id: string; status: string };
-
-function uploadInProgress(upload: { status: string }) {
-  return upload.status === 'uploading' || isExtracting(upload.status);
-}
-
-export function uploadFinished(before: Upload[] | undefined, after: Upload[]) {
-  const remaining = new Set(after.map((upload) => upload.id));
-  return Boolean(before?.some((upload) => uploadInProgress(upload) && !remaining.has(upload.id)));
-}
-
 // The part of a TanStack query that pollWhile reads. Its error type is what the queries infer.
 type QueryState<T> = { state: { status: string; error: Error | null; data: T | undefined } };
 

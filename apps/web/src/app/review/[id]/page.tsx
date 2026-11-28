@@ -6,7 +6,6 @@ import { DocumentAlert } from '@/components/document-alert';
 import { DocumentStatus } from '@/components/document-status';
 import { FieldList } from '@/components/field-list';
 import { PdfPanel } from '@/components/pdf-panel';
-import { UploadCards } from '@/components/upload-cards';
 import { VersionControls } from '@/components/version-controls';
 import { documentTitle } from '@/lib/document-title';
 
@@ -38,7 +37,6 @@ export default async function ReviewPage({ params }: PageProps<'/review/[id]'>) 
         </div>
         <VersionControls documentId={id} />
       </header>
-      <UploadCards />
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(21rem,2fr)_minmax(0,3fr)]">
         <section className="min-w-0 space-y-3" aria-label="Extracted fields">
           <h2 className="text-lg font-semibold">Extracted fields</h2>
