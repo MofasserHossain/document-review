@@ -29,7 +29,7 @@ export function stackEnv(): NodeJS.ProcessEnv {
   };
 }
 
-export function docker(...args: string[]) {
+function compose(args: string[], timeout: number) {
   return execFileSync(
     'docker',
     [
@@ -44,8 +44,18 @@ export function docker(...args: string[]) {
       join(repoRoot, 'devservices/compose.test.yaml'),
       ...args,
     ],
-    { env: stackEnv(), encoding: 'utf8', timeout: 300_000 },
+    { env: stackEnv(), encoding: 'utf8', timeout },
   );
+}
+
+export function docker(...args: string[]) {
+  return compose(args, 300_000);
+}
+
+// A first build downloads the base image and every dependency, which can take far longer than any
+// other command, so it alone gets 30 minutes.
+export function buildImage() {
+  return compose(['build', 'web'], 1_800_000);
 }
 
 export function sql(query: string) {
@@ -65,7 +75,7 @@ export function sql(query: string) {
   ).trim();
 }
 
-type MockMode = 'normal' | 'slow' | 'brief' | 'error' | 'invented-quote';
+type MockMode = 'normal' | 'slow' | 'brief' | 'error' | 'invented-quote' | 'reworded-quotes';
 
 // The deterministic model keeps one mode for every request until it is changed again.
 export function mockMode(mode: MockMode) {

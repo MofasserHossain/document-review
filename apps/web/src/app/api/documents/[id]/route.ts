@@ -29,7 +29,7 @@ export function GET(request: Request, { params }: { params: Promise<{ id: string
       throw new ApiError(404, 'Version not found.');
     }
     const prior = baselineVersion(document.versions, selected.number);
-    const [version, previous] = await Promise.all([
+    const [{ parsedText, ...version }, previous] = await Promise.all([
       db.documentVersion.findUniqueOrThrow({
         where: { id: selected.id },
         select: {
@@ -37,14 +37,19 @@ export function GET(request: Request, { params }: { params: Promise<{ id: string
           number: true,
           status: true,
           failure: true,
+          // Read only to compare evidence with the previous version. The response leaves it out.
+          parsedText: true,
           values: { include: { review: true } },
         },
       }),
       prior
-        ? db.extractedField.findMany({ where: { versionId: prior.id }, include: { review: true } })
-        : [],
+        ? db.documentVersion.findUniqueOrThrow({
+            where: { id: prior.id },
+            select: { parsedText: true, values: { include: { review: true } } },
+          })
+        : null,
     ]);
-    const priorFields = new Map(previous.map((field) => [field.field, field]));
+    const priorFields = new Map((previous?.values ?? []).map((field) => [field.field, field]));
     const values = version.values.map((field) => {
       const priorField = priorFields.get(field.field);
       return {
@@ -52,8 +57,14 @@ export function GET(request: Request, { params }: { params: Promise<{ id: string
         // The review form checks a correction against this type.
         type: fieldTypeOf(document.type, field.field),
         review: field.review ? publicReview(field.review) : null,
+        // The same rule the worker used to decide carry-over, so only changed fields show this.
         previous:
-          prior && priorField && !unchangedEvidence(priorField.evidence, field.evidence)
+          prior &&
+          priorField &&
+          !unchangedEvidence(
+            { value: priorField.value, evidence: priorField.evidence, text: previous?.parsedText },
+            { value: field.value, evidence: field.evidence, text: parsedText },
+          )
             ? {
                 ...priorField,
                 versionNumber: prior.number,

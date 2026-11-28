@@ -27,6 +27,15 @@ const fixtureFields = {
   total_amount: [/Total Due:\s*\$([\d,.]+)/, (text) => text.replaceAll(',', '')],
 };
 
+// Quotes a live model may pick for an unchanged field in a later version: the bare value, or the
+// value with the lines around it.
+const rewordedQuotes = {
+  invoice_number: (match) => match[1],
+  issue_date: (match) => match[1],
+  vendor_name: (match, text) =>
+    text.match(/^MERIDIAN OFFICE SUPPLIES LLC\n.+\n.+/m)?.[0] ?? match[0],
+};
+
 createServer(async (request, response) => {
   response.setHeader('Content-Type', 'application/json');
   try {
@@ -65,7 +74,9 @@ createServer(async (request, response) => {
             evidence:
               requestMode === 'invented-quote' && field === 'due_date'
                 ? 'Invented due date evidence'
-                : match[0],
+                : requestMode === 'reworded-quotes' && rewordedQuotes[field]
+                  ? rewordedQuotes[field](match, documentText)
+                  : match[0],
             gapReason: null,
           }
         : {
