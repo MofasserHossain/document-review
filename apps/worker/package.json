@@ -6,7 +6,7 @@
     "start": "node src/main.ts",
     "build": "tsc --noEmit",
     "lint": "oxlint --type-aware --deny-warnings src",
-    "test": "node --test src/extraction/*.test.ts",
+    "test": "node --test 'src/**/*.test.ts'",
     "typings": "tsc --noEmit",
     "seed": "node src/seed.ts",
     "dev": "node --watch src/main.ts"
