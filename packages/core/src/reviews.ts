@@ -1,12 +1,55 @@
-// Layout padding and line wrapping can change between versions while the quoted words stay the same.
-const comparableQuote = (quote: string) => quote.replace(/\s+/g, ' ').trim();
+import { locateEvidence } from './evidence.ts';
 
-export function unchangedEvidence(previous: string | null | undefined, current: string | null) {
-  if (!previous || !current) {
+// One version's result for a field, with that version's parsed text when it is available.
+export type FieldEvidence = {
+  value: unknown;
+  evidence: string | null | undefined;
+  text: string | null | undefined;
+};
+
+// Layout padding and line wrapping can change between versions while the quoted words stay the same.
+const comparableText = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+const decimal = /^-?\d+(\.\d+)?$/;
+const numberOf = (value: unknown) =>
+  typeof value === 'number'
+    ? value
+    : typeof value === 'string' && decimal.test(value)
+      ? Number(value)
+      : null;
+
+// Amounts compare as numbers, so 5230.29 equals 5230.290. Text ignores case and spacing.
+function sameValue(previous: unknown, current: unknown) {
+  const [previousNumber, currentNumber] = [numberOf(previous), numberOf(current)];
+  if (previousNumber !== null || currentNumber !== null) {
+    return previousNumber === currentNumber;
+  }
+  return (
+    typeof previous === 'string' &&
+    typeof current === 'string' &&
+    comparableText(previous).toLowerCase() === comparableText(current).toLowerCase()
+  );
+}
+
+// A review carries over only when both versions found the same value and the evidence is still in
+// both documents. A model may quote an unchanged field with more or less context in each version,
+// so two different quotes still count as unchanged when each one occurs in the other version's
+// text. When in doubt the field goes back to review: the cost is an extra review, never a trusted
+// changed value.
+export function unchangedEvidence(previous: FieldEvidence | undefined, current: FieldEvidence) {
+  if (!previous?.evidence || !current.evidence || !sameValue(previous.value, current.value)) {
     return false;
   }
-  const quote = comparableQuote(current);
-  return Boolean(quote) && comparableQuote(previous) === quote;
+  const quote = comparableText(current.evidence);
+  if (quote && comparableText(previous.evidence) === quote) {
+    return true;
+  }
+  return Boolean(
+    previous.text &&
+    current.text &&
+    locateEvidence(current.text, previous.evidence) !== null &&
+    locateEvidence(previous.text, current.evidence) !== null,
+  );
 }
 
 // A failed or unfinished revision has no fields, so it can't be the comparison point.

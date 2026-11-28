@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:net';
 
 import { waitFor, waitForWeb } from './helpers/api';
-import { docker, teardownStack } from './helpers/stack';
+import { buildImage, docker, teardownStack } from './helpers/stack';
 
 const seeded = ['doc-invoice-001', 'doc-lease-001', 'doc-report-001'];
 
@@ -53,8 +53,9 @@ export default async function globalSetup() {
     E2E_BASE_URL: `http://localhost:${web}`,
   });
   console.log(`Starting the isolated stack ${project} at ${process.env.E2E_BASE_URL}.`);
+  console.log('Building the image. A first build downloads every dependency and takes longer.');
   try {
-    docker('build', 'web');
+    buildImage();
     docker('up', '-d', '--no-build');
     await waitForWeb();
     await waitFor('the seeded samples to extract', seedsExtracted, 120);

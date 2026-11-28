@@ -85,16 +85,27 @@ export async function publishExtraction(
       select: { id: true, number: true, status: true },
     });
     const baseline = baselineVersion(earlier, claimed.number);
-    const priorValues = baseline
-      ? await tx.extractedField.findMany({
-          where: { versionId: baseline.id },
-          include: { review: true },
+    // The baseline's text lets an unchanged field carry its review even when the model quoted it
+    // differently this time.
+    const previousVersion = baseline
+      ? await tx.documentVersion.findUniqueOrThrow({
+          where: { id: baseline.id },
+          select: { parsedText: true, values: { include: { review: true } } },
         })
-      : [];
-    const priorFields = new Map(priorValues.map((field) => [field.field, field]));
+      : null;
+    const priorFields = new Map(
+      (previousVersion?.values ?? []).map((field) => [field.field, field]),
+    );
     for (const field of values) {
       const prior = priorFields.get(field.field);
-      const carried = unchangedEvidence(prior?.evidence, field.evidence) ? prior?.review : null;
+      const carried =
+        prior &&
+        unchangedEvidence(
+          { value: prior.value, evidence: prior.evidence, text: previousVersion?.parsedText },
+          { value: field.value, evidence: field.evidence, text },
+        )
+          ? prior.review
+          : null;
       await tx.extractedField.create({
         data: {
           ...field,

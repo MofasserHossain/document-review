@@ -100,6 +100,27 @@ test('carries reviews from the last extracted version past a failed revision', a
   ]);
 });
 
+test('carries unchanged reviews when the model quotes them differently in the revision', async () => {
+  const document = await upload(sampleBytes('invoice-001.pdf'));
+  for (const field of (await settled(document.id, 'extracted')).values) {
+    await api(`/values/${field.id}/review`, json({ decision: 'approve' }));
+  }
+  mockMode('reworded-quotes');
+  await upload(sampleBytes('invoice-001.v2.pdf'), { path: `/documents/${document.id}/versions` });
+
+  const revision = await settled(document.id, 'extracted');
+  // The quotes differ from version 1, but the text behind them is the same in both versions.
+  expect(fieldOf(revision, 'invoice_number').evidence).toBe('INV-2025-0847');
+  expect(fieldOf(revision, 'vendor_name').evidence).toContain('482 Commerce Way');
+  expect(revision.progress).toEqual({ pending: 2, approved: 0, corrected: 0, carriedOver: 3 });
+  expect(
+    revision.values
+      .filter((field) => field.previous)
+      .map((field) => field.field)
+      .sort(),
+  ).toEqual(['due_date', 'total_amount']);
+});
+
 test('rejects a revision while the current version is extracting', async () => {
   mockMode('slow');
   const busy = await upload(sampleBytes('invoice-001.pdf'));
